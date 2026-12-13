@@ -1633,6 +1633,7 @@ mod tests {
         let caps = crate::config::Capabilities {
             web_tools: true,
             speech: true,
+            asr: true,
         };
         let view = view_registry(caps);
         let names: Vec<&str> = view.iter().map(|t| t.name).collect();
@@ -1681,6 +1682,7 @@ mod tests {
         let bare = view_registry(crate::config::Capabilities {
             web_tools: false,
             speech: false,
+            asr: false,
         });
         let bare_names: Vec<&str> = bare.iter().map(|t| t.name).collect();
         assert!(!bare_names.contains(&"search"));
@@ -1692,6 +1694,7 @@ mod tests {
         let caps = crate::config::Capabilities {
             web_tools: true,
             speech: true,
+            asr: true,
         };
         let reg = registry(caps);
         let def = reg

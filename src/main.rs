@@ -2699,6 +2699,7 @@ mod inline_tests {
             crate::config::Capabilities {
                 web_tools: true,
                 speech: true,
+                asr: true,
             },
         );
         for needle in [
@@ -2718,6 +2719,7 @@ mod inline_tests {
         let caps_all = crate::config::Capabilities {
             web_tools: true,
             speech: true,
+            asr: true,
         };
         let mut cfg = crate::config::Config::default();
         let normal_prompt = super::build_system_prompt(&cfg, &[], caps_all);
@@ -2762,6 +2764,7 @@ mod inline_tests {
         let caps_none = crate::config::Capabilities {
             web_tools: false,
             speech: false,
+            asr: false,
         };
         cfg.creator = false;
         let bare = super::build_system_prompt(&cfg, &[], caps_none);
@@ -2916,6 +2919,9 @@ fn api_cfg(c: &config::Config) -> Cfg {
         model: c.model.clone(),
         max_tokens: c.max_tokens,
         effort: c.effort.clone(),
+        voice_base: c.voice_base.clone(),
+        voice_key: c.voice_key.clone(),
+        asr_model: c.asr_model.clone(),
     }
 }
 
@@ -7197,7 +7203,7 @@ fn build_system_prompt(
     if caps.speech {
         system_prompt.push_str(VOICE_GUIDANCE);
     }
-    if !caps.web_tools || !caps.speech || !c.disabled_tools.is_empty() {
+    if !caps.web_tools || !caps.speech || !caps.asr || !c.disabled_tools.is_empty() {
         system_prompt.push_str("\n\nCAPABILITIES");
         if !caps.web_tools {
             system_prompt.push_str(
@@ -7206,7 +7212,12 @@ OpenAI-compatible endpoint. Use local tools (`bash`, `read_file`, `write_file`) 
 and do not claim you can search the web.",
             );
         }
-        if !caps.speech {
+        if !caps.speech && caps.asr {
+            system_prompt.push_str(
+                "\n- Text-to-speech is unavailable on this endpoint; do not mention `speak` \
+and do not claim you can talk aloud. Voice input (dictation) still works.",
+            );
+        } else if !caps.speech {
             system_prompt.push_str(
                 "\n- Speech (ASR/TTS) is unavailable on this endpoint; do not mention \
 `speak` and do not claim you can listen or talk.",
@@ -7483,7 +7494,13 @@ fn main() {
         let creator = config_rc.borrow().creator;
         println!("base={}", config_rc.borrow().base);
         println!("official={}", crate::config::is_official(&config_rc.borrow().base));
-        println!("web_tools={} speech={}", caps.web_tools, caps.speech);
+        println!(
+            "web_tools={} speech={} asr={} tts={}",
+            caps.web_tools,
+            caps.speech || caps.asr,
+            caps.asr,
+            caps.speech
+        );
         println!("mode={}", if creator { "creator" } else { "normal" });
         let disabled = config_rc.borrow().disabled_tools.clone();
         let mode_reg = build_registry(caps, creator, &disabled);
@@ -7533,7 +7550,7 @@ start another one in a different terminal or tmux window"
             }
         }
     }
-    scr.speech_ok = config_rc.borrow().capabilities().speech;
+    scr.speech_ok = config_rc.borrow().capabilities().asr;
     scr.auto_send = config_rc.borrow().auto_send_voice;
     scr.creator = config_rc.borrow().creator;
     if scr.creator {
@@ -7802,6 +7819,7 @@ start another one in a different terminal or tmux window"
                 let creator_now = config_rc.borrow().creator;
                 if caps_now.web_tools != caps_at_start.web_tools
                     || caps_now.speech != caps_at_start.speech
+                    || caps_now.asr != caps_at_start.asr
                     || creator_now != creator_at_start
                 {
                     caps_at_start = caps_now;
@@ -7812,7 +7830,7 @@ start another one in a different terminal or tmux window"
                     let next_reg = build_registry(caps_at_start, creator_at_start, &disabled);
                     *shared_tdefs.borrow_mut() = tool::definitions(&next_reg);
                     *shared_reg.borrow_mut() = next_reg;
-                    scr.speech_ok = caps_now.speech;
+                    scr.speech_ok = caps_now.asr;
                 }
                 scr.creator = creator_at_start;
                 cfg = api_cfg(&config_rc.borrow());

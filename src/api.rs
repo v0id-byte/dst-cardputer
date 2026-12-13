@@ -23,6 +23,10 @@ pub struct Cfg {
     pub max_tokens: u32,
     /// Reasoning effort tier (`auto` = do not send the parameter).
     pub effort: String,
+    /// Optional separate OpenAI-compatible speech endpoint (ASR only).
+    pub voice_base: String,
+    pub voice_key: String,
+    pub asr_model: String,
 }
 
 #[derive(Debug, Clone, Default)]

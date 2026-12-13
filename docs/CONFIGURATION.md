@@ -33,6 +33,9 @@ update:
 
 voice:
   tts_voice: stella           # stella | tide
+  # base: https://host:port  # optional self-hosted OpenAI-compatible ASR endpoint
+  # key: ...                 # bearer token for voice.base (config is written mode 600)
+  # asr_model: ""           # optional `model` form field
 
 tui:
   queued_default: true        # typing during a turn queues instead of interrupting
@@ -114,6 +117,9 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | `tui.tips_shown` | `false` | one-time first-run tips already shown |
 | `tui.hw_survey_done` | `false` | first run offered to scan the hardware into the `hardware-info` skill (set once, either answer) |
 | `voice.tts_voice` | `stella` | `stella` or `tide` |
+| `voice.base` | empty | separate HTTPS speech endpoint. When set, push-to-talk ASR is enabled on any `api.base`: the take is uploaded as a 16 kHz mono s16 WAV (`file`) to `{voice.base}/v1/audio/transcriptions` (a trailing `/v1` on the base is tolerated); the reply is `{"text": ...}`. ASR only: the `speak` TTS tool stays official-API-only. Non-HTTPS is refused |
+| `voice.key` | empty | bearer token sent as `Authorization: Bearer` to `voice.base` only (never the chat key, never logged, not shown by `/config`). Empty = no auth header |
+| `voice.asr_model` | empty | optional `model` form field for the transcription request |
 
 ### `update`
 
@@ -189,14 +195,18 @@ insert:
 The DeepSeek official API exposes speech (`/v1/tools/asr`, `/v1/tools/tts`) and
 the server-side web tools (`search`, `fetch`, `ocr`). On any other base URL those
 tools are removed from the registry, the model is told they are unavailable,
-and the `/config` wizard warns before you switch. `dst --tools` prints the
-effective set and the capability decision:
+and the `/config` wizard warns before you switch. Exception: setting
+`voice.base` re-enables push-to-talk ASR (only) through that endpoint; `speak`
+and the web tools remain gated on the official API, and the system prompt tells
+the model that text-to-speech is unavailable while voice input works.
+`dst --tools` prints the effective set and the capability decision (`speech`
+is ASR or TTS; `asr`/`tts` break it down):
 
 ```text
 $ dst --tools
 base=https://api.deepseek.com/v1
 official=true
-web_tools=true speech=true
+web_tools=true speech=true asr=true tts=true
 mode=normal
 tools=artifact,bash,create_goal,...
 ```

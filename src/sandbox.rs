@@ -664,6 +664,9 @@ mod tests {
             model: "test".into(),
             max_tokens: 64,
             effort: "auto".into(),
+            voice_base: String::new(),
+            voice_key: String::new(),
+            asr_model: String::new(),
         };
 
         // Phase 1: blocked without popping up a user dialog; model is told how to escalate.

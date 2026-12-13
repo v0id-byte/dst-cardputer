@@ -60,12 +60,51 @@ fn cfg() -> Result<crate::api::Cfg, String> {
 }
 
 fn endpoint(path: &str) -> Result<String, String> {
-    let c = cfg()?;
+    endpoint_for(&cfg()?, path)
+}
+
+fn endpoint_for(c: &crate::api::Cfg, path: &str) -> Result<String, String> {
     let url = format!("{}/{}", c.base.trim_end_matches('/'), path);
     if !url.starts_with("https://") {
         return Err(format!("refusing non-HTTPS endpoint: {url}"));
     }
     Ok(url)
+}
+
+/// Where the ASR upload goes. With `voice.base` set this is an
+/// OpenAI-compatible `/v1/audio/transcriptions` on that host (HTTPS only);
+/// otherwise DeepSeek's `/v1/tools/asr` on the chat base.
+fn asr_url(c: &crate::api::Cfg) -> Result<String, String> {
+    let vb = c.voice_base.trim().trim_end_matches('/');
+    if vb.is_empty() {
+        return endpoint_for(c, "tools/asr");
+    }
+    let vb = vb.strip_suffix("/v1").unwrap_or(vb);
+    let url = format!("{vb}/v1/audio/transcriptions");
+    if !url.starts_with("https://") {
+        return Err(format!("refusing non-HTTPS voice endpoint: {url}"));
+    }
+    Ok(url)
+}
+
+/// curl arguments for one ASR upload (the key travels only in this argv).
+fn asr_args(c: &crate::api::Cfg, path: &str, url: &str) -> Vec<String> {
+    let mut a: Vec<String> = vec!["-sS".into(), "--max-time".into(), "120".into()];
+    if c.voice_base.trim().is_empty() {
+        a.push("-H".into());
+        a.push(crate::api::auth_header(c));
+    } else if !c.voice_key.trim().is_empty() {
+        a.push("-H".into());
+        a.push(format!("Authorization: Bearer {}", c.voice_key.trim()));
+    }
+    a.push("--form".into());
+    a.push(format!("file=@{path};type=audio/wav"));
+    if !c.voice_base.trim().is_empty() && !c.asr_model.trim().is_empty() {
+        a.push("--form-string".into());
+        a.push(format!("model={}", c.asr_model.trim()));
+    }
+    a.push(url.to_string());
+    a
 }
 
 fn short(s: &str) -> String {
@@ -366,19 +405,10 @@ fn to_wav(samples: &[i16], rate: u32) -> Vec<u8> {
 }
 
 fn upload_asr(path: &str) -> Result<String, String> {
-    let url = endpoint("tools/asr")?;
     let c = cfg()?;
+    let url = asr_url(&c)?;
     let out = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "120",
-            "-H",
-            &crate::api::auth_header(&c),
-            "--form",
-            &format!("file=@{path}"),
-            &url,
-        ])
+        .args(asr_args(&c, path, &url))
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     let body = String::from_utf8_lossy(&out.stdout).to_string();
@@ -459,4 +489,56 @@ pub fn mic_probe(secs: u32) -> Result<(f64, String), String> {
     let text = upload_asr(&path);
     let _ = std::fs::remove_file(&path);
     Ok((rms / 32768.0, text?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg_with(base: &str, vb: &str, vk: &str, m: &str) -> crate::api::Cfg {
+        crate::api::Cfg {
+            base: base.into(),
+            key: "chat-key".into(),
+            token: String::new(),
+            model: "m".into(),
+            max_tokens: 1,
+            effort: "auto".into(),
+            voice_base: vb.into(),
+            voice_key: vk.into(),
+            asr_model: m.into(),
+        }
+    }
+
+    #[test]
+    fn custom_voice_base_uses_openai_transcriptions_with_voice_key() {
+        let c = cfg_with("https://api.commandcode.ai/provider/v1/", "https://h.example:8445/", "tok", "whisper-1");
+        let url = asr_url(&c).unwrap();
+        assert_eq!(url, "https://h.example:8445/v1/audio/transcriptions");
+        let a = asr_args(&c, "/tmp/a.wav", &url);
+        assert!(a.contains(&"Authorization: Bearer tok".to_string()));
+        assert!(!a.iter().any(|x| x.contains("chat-key")));
+        assert!(a.contains(&"file=@/tmp/a.wav;type=audio/wav".to_string()));
+        assert!(a.contains(&"model=whisper-1".to_string()));
+        assert_eq!(a.last().unwrap(), &url);
+    }
+
+    #[test]
+    fn voice_base_tolerates_trailing_v1_and_requires_https() {
+        let c = cfg_with("https://x/v1", "https://h/v1", "", "");
+        assert_eq!(asr_url(&c).unwrap(), "https://h/v1/audio/transcriptions");
+        let a = asr_args(&c, "p", "u");
+        assert!(!a.iter().any(|x| x.starts_with("Authorization")));
+        assert!(!a.iter().any(|x| x.starts_with("model=")));
+        let bad = cfg_with("https://x/v1", "http://h", "k", "");
+        assert!(asr_url(&bad).is_err());
+    }
+
+    #[test]
+    fn without_voice_base_deepseek_path_is_unchanged() {
+        let c = cfg_with("https://api.deepseek.com/v1", "", "ignored", "ignored");
+        assert_eq!(asr_url(&c).unwrap(), "https://api.deepseek.com/v1/tools/asr");
+        let a = asr_args(&c, "/tmp/a.wav", "U");
+        assert!(a.contains(&"Authorization: Bearer chat-key".to_string()));
+        assert!(!a.iter().any(|x| x.contains("ignored")));
+    }
 }

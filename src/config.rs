@@ -28,6 +28,9 @@
 //!   key: sk-...            # kept in this same file, mode 600
 //! voice:
 //!   tts_voice: stella
+//!   base: https://host:port   # optional self-hosted OpenAI-compatible ASR endpoint
+//!   key: ...                  # bearer token for voice.base
+//!   asr_model: ""             # optional `model` form field
 //! tui:
 //!   queued_default: true
 //!   auto_send_voice: true
@@ -529,7 +532,10 @@ pub fn ensure_home() {
 #[derive(Clone, Copy, Debug)]
 pub struct Capabilities {
     pub web_tools: bool,
+    /// Text-to-speech (`speak` tool). Official DeepSeek API only.
     pub speech: bool,
+    /// Push-to-talk speech recognition: official API, or `voice.base`.
+    pub asr: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -547,6 +553,12 @@ pub struct Config {
     /// Fallback models tried in order on transient failures.
     pub api_fallbacks: Vec<String>,
     pub tts_voice: String,
+    /// Optional separate OpenAI-compatible speech endpoint (ASR only).
+    pub voice_base: String,
+    /// Bearer token for `voice_base`.
+    pub voice_key: String,
+    /// Optional `model` form field for the ASR request.
+    pub asr_model: String,
     pub queued_default: bool,
     pub auto_send_voice: bool,
     /// UI language: en | zh | es | ja | de | it (default en).
@@ -611,6 +623,9 @@ impl Default for Config {
             api_retries: 2,
             api_fallbacks: Vec::new(),
             tts_voice: "stella".into(),
+            voice_base: String::new(),
+            voice_key: String::new(),
+            asr_model: String::new(),
             queued_default: true,
             auto_send_voice: true,
             language: "en".into(),
@@ -651,6 +666,7 @@ impl Config {
             // against a local vLLM endpoint) exercise the voice UI without a
             // microphone, speaker or DeepSeek speech API.
             speech: official || mock_speech(),
+            asr: official || mock_speech() || !self.voice_base.trim().is_empty(),
         }
     }
 
@@ -751,6 +767,15 @@ impl Config {
         if let Some(voice) = doc.get("voice") {
             if let Some(v) = voice.get("tts_voice").and_then(|v| v.as_str()) {
                 self.tts_voice = v.to_string();
+            }
+            if let Some(v) = voice.get("base").and_then(|v| v.as_str()) {
+                self.voice_base = v.trim().to_string();
+            }
+            if let Some(v) = voice.get("key").and_then(|v| v.as_str()) {
+                self.voice_key = v.trim().to_string();
+            }
+            if let Some(v) = voice.get("asr_model").and_then(|v| v.as_str()) {
+                self.asr_model = v.trim().to_string();
             }
         }
         if let Some(agent) = doc.get("agent") {
@@ -871,6 +896,15 @@ impl Config {
         ));
         s.push_str("voice:\n");
         s.push_str(&format!("  tts_voice: {}\n", yaml_quote(&self.tts_voice)));
+        if !self.voice_base.is_empty() {
+            s.push_str(&format!("  base: {}\n", yaml_quote(&self.voice_base)));
+        }
+        if !self.voice_key.is_empty() {
+            s.push_str(&format!("  key: {}\n", yaml_quote(&self.voice_key)));
+        }
+        if !self.asr_model.is_empty() {
+            s.push_str(&format!("  asr_model: {}\n", yaml_quote(&self.asr_model)));
+        }
         s.push_str("tui:\n");
         s.push_str(&format!("  queued_default: {}\n", self.queued_default));
         s.push_str(&format!("  auto_send_voice: {}\n", self.auto_send_voice));
@@ -955,6 +989,15 @@ impl Config {
             format!("api key    {shown}"),
             format!("max_tokens {}", self.max_tokens),
             format!("tts_voice  {}", self.tts_voice),
+            if self.voice_base.is_empty() {
+                "voice asr  (DeepSeek official only)".to_string()
+            } else {
+                format!(
+                    "voice asr  {}   key {}",
+                    self.voice_base,
+                    if self.voice_key.is_empty() { "none" } else { "已配置" }
+                )
+            },
             format!(
                 "queued     {}   auto_send_voice {}   language {}",
                 self.queued_default, self.auto_send_voice, self.language
@@ -1040,6 +1083,33 @@ mod tests {
         );
         let rows = doc.get("insert").unwrap().as_seq().unwrap();
         assert_eq!(rows[0].get("disabled").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn voice_base_enables_asr_but_not_tts_on_third_party_chat_base() {
+        let mut c = Config::default();
+        c.base = "https://api.commandcode.ai/provider/v1/".into();
+        let caps = c.capabilities();
+        assert!(!caps.asr && !caps.speech);
+        c.apply(&parse_yaml(
+            "voice:\n  tts_voice: tide\n  base: https://h.example:8445\n  key: sekret\n  asr_model: whisper-1\n",
+        ));
+        assert_eq!(c.voice_base, "https://h.example:8445");
+        assert_eq!(c.voice_key, "sekret");
+        assert_eq!(c.asr_model, "whisper-1");
+        let caps = c.capabilities();
+        assert!(caps.asr, "voice.base turns push-to-talk on");
+        assert!(!caps.speech, "speak stays official-only");
+        // Round trip keeps the keys; the summary never prints the token.
+        let back = parse_yaml(&c.to_yaml());
+        let v = back.get("voice").unwrap();
+        assert_eq!(v.get("base").unwrap().as_str(), Some("https://h.example:8445"));
+        assert_eq!(v.get("key").unwrap().as_str(), Some("sekret"));
+        assert!(!c.summary().join("\n").contains("sekret"));
+        // Unset: nothing extra is written and official behaviour is unchanged.
+        let d = Config::default();
+        assert!(!d.to_yaml().contains("asr_model"));
+        assert!(Config { base: "https://api.deepseek.com/v1".into(), ..d }.capabilities().speech);
     }
 
     #[test]
