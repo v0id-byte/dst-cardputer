@@ -358,6 +358,21 @@ pub fn classify(name: &str, args: &J) -> Class {
         | "artifact" | "state_report" | "rename" | "get_goal" | "create_goal" | "update_goal"
         | "job_list" | "job_output" | "job_wait" | "job_kill"
         | "watcher_list" | "watcher_stop" | "exit_plan_mode" => Class::Safe,
+        // Device sensors: read-only, or (camera) write only a JPEG into
+        // ~/.dst/tmp. `ir` is safe except `send`, which acts on the real world.
+        "device_status" | "imu" => Class::Safe,
+        // A photo that stays on the device is harmless; with `look: true` it is
+        // uploaded to the model provider, so it goes through the permission
+        // gate like any other unknown call (allow it for good with the rule
+        // `camera_capture` in settings.json).
+        "camera_capture" => match args.get("look") {
+            Some(J::Bool(true)) => Class::Unknown,
+            _ => Class::Safe,
+        },
+        "ir" => match crate::tool::str_arg(args, "action").as_deref() {
+            Some("send") => Class::Unknown,
+            _ => Class::Safe,
+        },
         // Creator mode: skill_save/skill_file can only write inside the skill
         // library (the tools validate every path), and app_run/app_test execute
         // a package the user explicitly asked dst to build. Registered only in
@@ -445,6 +460,11 @@ fn human_detail(name: &str, args: &J) -> String {
             let head: Vec<&str> = content.lines().take(3).collect();
             format!("path: {}\n{}", arg("path"), head.join("\n"))
         }
+        "ir" => format!(
+            "ir {} {}",
+            arg("action"),
+            [arg("name"), arg("code")].join(" ").trim().chars().take(120).collect::<String>()
+        ),
         "memory_write" => {
             format!("{} memory\n{}", arg("scope"), arg("content").chars().take(160).collect::<String>())
         }
@@ -738,6 +758,19 @@ mod tests {
         assert_eq!(classify("app_run", &args), Class::Safe);
         assert_eq!(classify("app_test", &args), Class::Safe);
         assert_eq!(classify("app_run", &args), Class::Safe);
+    }
+
+    #[test]
+    fn device_tools_classification() {
+        let p = |s: &str| crate::json::parse(s).unwrap();
+        assert_eq!(classify("device_status", &p("{}")), Class::Safe);
+        assert_eq!(classify("imu", &p("{}")), Class::Safe);
+        assert_eq!(classify("camera_capture", &p("{}")), Class::Safe);
+        assert_eq!(classify("camera_capture", &p(r#"{"look":true}"#)), Class::Unknown);
+        assert_eq!(classify("ir", &p(r#"{"action":"receive"}"#)), Class::Safe);
+        assert_eq!(classify("ir", &p(r#"{"action":"list"}"#)), Class::Safe);
+        assert_eq!(classify("ir", &p(r#"{"action":"save","name":"tv"}"#)), Class::Safe);
+        assert_eq!(classify("ir", &p(r#"{"action":"send","name":"tv"}"#)), Class::Unknown);
     }
 
     #[test]

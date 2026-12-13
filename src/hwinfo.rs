@@ -209,7 +209,7 @@ fn notes_after_scan(text: &str) -> String {
 
 // ------------------------------------------------------------------- probes
 
-fn run_bounded(cmd: &str, timeout_ms: u64) -> String {
+pub(crate) fn run_bounded(cmd: &str, timeout_ms: u64) -> String {
     let child = Command::new("sh")
         .arg("-c")
         .arg(cmd)

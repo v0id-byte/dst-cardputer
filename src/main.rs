@@ -23,6 +23,7 @@ mod config;
 mod diff;
 mod dsh_login;
 mod context;
+mod device;
 mod goal;
 mod harness;
 mod hwinfo;
@@ -820,7 +821,9 @@ impl Scr {
         // Idle status line doubles as a one-time startup version banner, then
         // a key-hint area once dismissed.
         let mut cyan = false;
+        let mut idle_row = false;
         if live_line.is_empty() && !self.busy && self.input.is_empty() && self.scroll == 0 {
+            idle_row = true;
             if let Some(v) = &self.startup_notice {
                 live_line = v.clone();
                 cyan = true;
@@ -849,6 +852,17 @@ impl Scr {
             }
         }
         let badge_w = push_mode_badge(&mut s);
+        // Battery / network / proxy node, right-aligned, only where it cannot
+        // hide a live message (idle hint row or an otherwise empty row).
+        if !self.busy && (idle_row || live_line.is_empty()) {
+            if let Some(hw) = device::status_text() {
+                let cols = self.cols.saturating_sub(badge_w);
+                let room = cols.saturating_sub(dw(&hw) + 1);
+                let left = fit_ellipsis(&live_line, room);
+                let pad = cols.saturating_sub(dw(&left) + dw(&hw));
+                live_line = format!("{left}{}{hw}", " ".repeat(pad));
+            }
+        }
         if !live_line.is_empty() {
             s.push_str(if hot {
                 "\x1b[31m"
@@ -7953,6 +7967,7 @@ fn build_registry(
     reg.extend(instructions::tool_defs());
     reg.extend(todo::tool_defs());
     reg.extend(perms::tool_defs());
+    reg.extend(device::tool_defs());
     if creator {
         reg.extend(apps::tool_defs());
         reg.extend(skills::tool_defs());
@@ -8334,6 +8349,7 @@ start another one in a different terminal or tmux window"
     scr.speech_ok = config_rc.borrow().capabilities().asr;
     scr.auto_send = config_rc.borrow().auto_send_voice;
     scr.creator = config_rc.borrow().creator;
+    device::set_status_hw(config_rc.borrow().status_hw);
     if scr.creator {
         scr.refresh_apps_count();
     }

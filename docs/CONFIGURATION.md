@@ -41,6 +41,7 @@ tui:
   queued_default: true        # typing during a turn queues instead of interrupting
   auto_send_voice: true       # empty prompt: send on release; with text: insert as dictation
   hw_survey_done: false       # first run offered the hardware-info scan
+  status_hw: true             # battery / network / proxy node on the status row (device only)
   language: en                # en | zh | es | ja | de | it
   mode: normal                # normal | creator
 
@@ -115,6 +116,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | `tui.language` | `en` | UI language: `en`, `zh`, `es`, `ja`, `de`, `it` |
 | `tui.mode` | `normal` | `normal` or `creator` (see `docs/CREATOR.md`) |
 | `tui.tips_shown` | `false` | one-time first-run tips already shown |
+| `tui.status_hw` | `true` | right-aligned `86%+ W 日本Z07` on the idle status row: battery (`+` = charging), `W`/`E`/`WE`/`--` for Wi-Fi/Ethernet up, and the proxy node mihomo is using (`127.0.0.1:9090`; omitted when unreachable). Polled in a background thread every 20 s; hidden when there is no battery/net info (Mac, desktop) |
 | `tui.hw_survey_done` | `false` | first run offered to scan the hardware into the `hardware-info` skill (set once, either answer) |
 | `voice.tts_voice` | `stella` | `stella` or `tide` |
 | `voice.base` | empty | separate HTTPS speech endpoint. When set, push-to-talk ASR is enabled on any `api.base`: the take is uploaded as a 16 kHz mono s16 WAV (`file`) to `{voice.base}/v1/audio/transcriptions` (a trailing `/v1` on the base is tolerated); the reply is `{"text": ...}`. ASR only: the `speak` TTS tool stays official-API-only. Non-HTTPS is refused |
@@ -203,6 +205,22 @@ backticks never match an allow rule. Tool names accept Claude Code spellings
 `acceptEdits`, `plan`, `bypassPermissions`) overrides the starting mode;
 "don't ask again" answers are session rules until `/permissions` saves them.
 
+### Device hardware tools
+
+Registered only when the hardware is present, so a Mac or desktop never sees
+them (`dst --tools` shows what this machine got). No configuration; files used:
+
+| tool | needs | permission class |
+| --- | --- | --- |
+| `device_status` | Linux `/proc` + sysfs (battery, `ip`, `nmcli`, mihomo REST on `127.0.0.1:9090` all optional) | safe, read-only |
+| `imu` | an IIO device with `in_accel_*_raw` (BMI270) | safe, read-only; the step counter is reported only when `in_steps_en` is already on or writable without root |
+| `camera_capture` | `rpicam-still` (or `libcamera-still`) | safe when it only writes one JPEG into `~/.dst/tmp/camera-<ms>.jpg` (newest 6 kept); with `look: true` the photo is uploaded to the model, so it goes through the permission gate (asks in `default`, judge in `auto`; allow for good with the rule `camera_capture`). Always rotated 180° for the Cardputer Zero's sensor mounting; `ev` (−4..4) and `metering` (`centre`/`spot`/`average`) help with backlight |
+| `ir` | `ir-ctl` and a lirc receiver (`gpio_ir_recv`) and/or transmitter (`gpio-ir-tx`) under `/sys/class/rc` | `receive`/`list`/`save` safe; `send` is not safe: `auto` mode asks the judge (which treats device control as unsafe, so the model escalates with `request_user_approval` and you get the pop-up), `strict` always asks, `full` runs it |
+
+Learned IR codes live in `~/.dst/ir-codes.json` (`{"tv power": "nec:0x00ff"}`;
+raw captures are stored as `raw:+9000 -4500 ...`). The last received code is
+kept in `~/.dst/tmp/ir-last.txt` so `ir save` with only a name stores it.
+
 ## Patch rows (`insert:`)
 
 DSH composes plugin lists as rows of `{ id, name, config, disabled }`. dst uses
@@ -233,7 +251,8 @@ insert:
   history        input history (mode 600)
   cache/         transient audio and scratch files
   logs/          voice.log, mcp.log
-  tmp/           per-run temporary files, app_test logs, saved tool output
+  tmp/           per-run temporary files, app_test logs, saved tool output, camera JPEGs
+  ir-codes.json  learned IR codes (`ir save` / `ir receive name=...`)
 ```
 
 ## Endpoint capabilities
