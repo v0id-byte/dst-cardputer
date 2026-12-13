@@ -20,6 +20,7 @@ mod checkpoint;
 mod cmd;
 mod compact;
 mod config;
+mod diff;
 mod dsh_login;
 mod context;
 mod goal;
@@ -30,8 +31,10 @@ mod instructions;
 mod jobs;
 mod login;
 mod mcp;
+mod perms;
 mod sandbox;
 mod session;
+mod shortcuts;
 mod skills;
 mod todo;
 mod usage;
@@ -121,8 +124,20 @@ pub struct Scr {
     update_offer: Option<crate::update::UpdateInfo>,
     /// One-time version banner shown on startup until the first user action.
     startup_notice: Option<String>,
-    /// Strict-mode permission pop-up.
-    approval: Option<ApprovalView>,
+    /// Permission prompt / choice prompt (Yes / don't ask again / No).
+    approval: Option<ChoiceView>,
+    /// Selected row of the `@` path completion popup.
+    comp_sel: usize,
+    /// Esc closed the `@` popup until the token changes.
+    comp_off: bool,
+    /// Last `@` completion (partial, items), so a redraw does not re-read
+    /// the directory.
+    comp_cache: std::cell::RefCell<Option<(String, Vec<String>)>>,
+    /// Context for the model gathered outside a turn (`!cmd` output); it is
+    /// prepended to the next message.
+    pending_ctx: Vec<String>,
+    /// `+N -M path` cards for file writes in flight, by tool call id.
+    edit_cards: Vec<(String, String)>,
     /// Interactive `ask_user` question modal.
     ask: Option<AskView>,
     /// Creator mode is on: idle hint, app manager and system prompt follow it.
@@ -175,11 +190,29 @@ struct ToolLogEntry {
     secs: f32,
 }
 
-/// Full-screen strict-mode confirmation panel.
-struct ApprovalView {
-    tool: String,
-    args: String,
-    reason: String,
+/// Claude-Code-style choice prompt: a compact panel under the transcript, or
+/// full screen when it carries a diff (scrollable with PgUp/PgDn).
+struct ChoiceView {
+    title: String,
+    /// Body lines with their transcript kind (K_ADD/K_DEL colour diffs).
+    detail: Vec<(String, u8)>,
+    reason: Option<String>,
+    options: Vec<String>,
+    sel: usize,
+    /// The option that asks for typed feedback (Claude Code's "No, and tell
+    /// it what to do").
+    feedback_opt: Option<usize>,
+    /// Feedback being typed.
+    typing: Option<Vec<char>>,
+    full: bool,
+    scroll: usize,
+}
+
+/// What the user did with a `ChoiceView`.
+enum Choice {
+    Picked(usize),
+    Feedback(String),
+    Cancel,
 }
 
 /// Full-screen `ask_user` selection panel.
@@ -206,6 +239,8 @@ pub const K_ART: u8 = 6;
 pub const K_CODE: u8 = 7;
 pub const K_HEAD: u8 = 8;
 pub const K_STATE: u8 = 9;
+pub const K_ADD: u8 = 10;
+pub const K_DEL: u8 = 11;
 
 /// 320 px / 6 px per cell. The TUI only ever runs on this panel, so the wrap
 /// width is fixed here rather than trusted from the pty.
@@ -236,6 +271,9 @@ pub enum KeyEvent {
     ShiftEnter,
     /// A lone Esc (cancel / dismiss).
     Esc,
+    /// Shift+Tab (`CSI Z`): cycle the permission mode. Plain Tab stays
+    /// push-to-talk.
+    BackTab,
 }
 
 /// What followed an already-consumed Esc byte.
@@ -270,6 +308,7 @@ fn decode_seq(params: &[u8]) -> Option<KeyEvent> {
         b'D' => Some(KeyEvent::Left),
         b'H' => Some(KeyEvent::Home),
         b'F' => Some(KeyEvent::End),
+        b'Z' => Some(KeyEvent::BackTab),
         b'~' => match first {
             1 | 7 => Some(KeyEvent::Home),
             4 | 8 => Some(KeyEvent::End),
@@ -358,6 +397,11 @@ impl Scr {
             update_offer: None,
             startup_notice: None,
             approval: None,
+            comp_sel: 0,
+            comp_off: false,
+            comp_cache: std::cell::RefCell::new(None),
+            pending_ctx: Vec::new(),
+            edit_cards: Vec::new(),
             ask: None,
             creator: false,
             apps_count: 0,
@@ -647,7 +691,8 @@ impl Scr {
 
         // Layout: [state(0/1)] + transcript + palette + live(1) + input(1).
         let pal = self.palette_items();
-        let pal_rows = pal.len().min(4);
+        let comp = self.completion_items();
+        let pal_rows = pal.len().min(4) + comp.len().min(4);
         let think_rows = if self.think_active {
             self.think_lines.len().min(4)
         } else {
@@ -680,6 +725,8 @@ impl Scr {
                     K_CODE => s.push_str("\x1b[90m"),
                     K_STATE => s.push_str("\x1b[0;35m"),
                     K_HEAD => s.push_str("\x1b[1;37m"),
+                    K_ADD => s.push_str("\x1b[0;32m"),
+                    K_DEL => s.push_str("\x1b[0;31m"),
                     _ => s.push_str("\x1b[0m"),
                 }
                 s.push_str(txt);
@@ -702,6 +749,7 @@ impl Scr {
         } else {
             0
         };
+        self.draw_completion(&mut s, &comp);
         for (vis, (name, desc, hint, cat)) in pal.iter().skip(pal_start).take(pal_rows).enumerate() {
             let i = pal_start + vis;
             let selected = i == self.palette_sel;
@@ -758,6 +806,9 @@ impl Scr {
         if self.busy && live_line.is_empty() {
             live_line = i18n::t("busy").to_string();
         }
+        if live_line.is_empty() && !comp.is_empty() {
+            live_line = i18n::t("at_hint").to_string();
+        }
         // While the palette is open, its footer doubles as a position/hint line.
         if live_line.is_empty() && !pal.is_empty() {
             live_line = format!(
@@ -797,6 +848,7 @@ impl Scr {
                 live_line = format!("{live_line} | {hint}");
             }
         }
+        let badge_w = push_mode_badge(&mut s);
         if !live_line.is_empty() {
             s.push_str(if hot {
                 "\x1b[31m"
@@ -805,7 +857,7 @@ impl Scr {
             } else {
                 "\x1b[90m"
             });
-            s.push_str(&fit(&live_line, self.cols));
+            s.push_str(&fit(&live_line, self.cols.saturating_sub(badge_w)));
             s.push_str("\x1b[0m");
         }
         s.push_str("\x1b[K\r\n");
@@ -855,7 +907,7 @@ impl Scr {
         }
         let ring = right;
         let ring_w = dw(&ring);
-        s.push_str("\x1b[1;33m> \x1b[0m");
+        s.push_str(self.prompt_glyph());
         let avail = self.cols.saturating_sub(2 + if ring_w > 0 { ring_w + 1 } else { 0 });
         let cur = self.cursor.min(self.input.len());
         // One-line input window around the cursor: fill backwards for context,
@@ -928,51 +980,295 @@ impl Scr {
         let _ = out.flush();
     }
 
-    fn draw_approval(&self, a: &ApprovalView) {
-        let mut s = String::with_capacity(2048);
-        s.push_str("\x1b[?25l\x1b[2J\x1b[H");
-        s.push_str("\x1b[1;31m");
-        s.push_str(&fit(&format!(" {}", i18n::t("approval_title")), self.cols));
-        s.push_str("\x1b[0m\x1b[K\r\n\r\n");
-        s.push_str("\x1b[1;37m");
-        s.push_str(&fit(&format!(" {} {}", i18n::t("approval_tool"), a.tool), self.cols));
-        s.push_str("\x1b[0m\x1b[K\r\n\r\n");
-        let mut shown = 0usize;
-        for raw in a.args.lines() {
-            // Colour removed/added lines so an edit is readable at a glance;
-            // the framebuffer terminal has 8 colours, red/green are safe.
-            let colour = if raw.trim_start().starts_with("- ") {
-                "\x1b[0;31m"
-            } else if raw.trim_start().starts_with("+ ") {
-                "\x1b[0;32m"
+    /// Rows the choice panel's body gets when it is full screen.
+    fn choice_body_rows(&self, v: &ChoiceView) -> usize {
+        self.rows
+            .saturating_sub(1 + v.options.len() + usize::from(v.reason.is_some()))
+            .max(1)
+    }
+
+    fn draw_approval(&self, v: &ChoiceView) {
+        let mut s = String::with_capacity(4096);
+        s.push_str("\x1b[?25l\x1b[H");
+        let cols = self.cols;
+        let sgr = |kind: u8| match kind {
+            K_ADD => "\x1b[0;32m",
+            K_DEL => "\x1b[0;31m",
+            K_DIM | K_RES | K_CODE => "\x1b[90m",
+            K_HEAD => "\x1b[1;37m",
+            K_USER => "\x1b[1;36m",
+            K_TOOL => "\x1b[0;33m",
+            K_ERR => "\x1b[0;31m",
+            _ => "\x1b[0;37m",
+        };
+        if v.full {
+            // Full screen: title, scrollable diff, reason, options.
+            let body = self.choice_body_rows(v);
+            let total = v.detail.len();
+            let start = v.scroll.min(total.saturating_sub(body));
+            let pos = if total > body {
+                format!(" {}-{}/{}", start + 1, (start + body).min(total), total)
             } else {
-                "\x1b[0;37m"
+                String::new()
             };
-            for line in wrap(raw) {
-                if shown >= 6 {
-                    break;
+            let room = cols.saturating_sub(dw(&pos));
+            s.push_str("\x1b[1;33m");
+            s.push_str(&fit_ellipsis(&v.title, room));
+            s.push_str("\x1b[0;90m");
+            s.push_str(&pos);
+            s.push_str("\x1b[0m\x1b[K\r\n");
+            for i in 0..body {
+                if let Some((line, kind)) = v.detail.get(start + i) {
+                    s.push_str(sgr(*kind));
+                    s.push_str(&fit(line, cols));
                 }
-                s.push_str(colour);
-                s.push_str(&fit(&format!(" {line}"), self.cols));
                 s.push_str("\x1b[0m\x1b[K\r\n");
-                shown += 1;
             }
-            if shown >= 6 {
-                break;
+        } else {
+            // Inline: the transcript tail stays visible above the panel.
+            let detail: Vec<&(String, u8)> = v.detail.iter().take(3).collect();
+            let panel = 1 + detail.len() + usize::from(v.reason.is_some()) + v.options.len();
+            let top = self.rows.saturating_sub(panel);
+            let end = self.lines.len();
+            let first = end.saturating_sub(top);
+            for i in 0..top {
+                if let Some((txt, kind)) = self.lines.get(first + i) {
+                    s.push_str(sgr(*kind));
+                    s.push_str(txt);
+                }
+                s.push_str("\x1b[0m\x1b[K\r\n");
+            }
+            let head = format!("\u{2500} {} ", fit_ellipsis(&v.title, cols.saturating_sub(4)));
+            let fill = "\u{2500}".repeat(cols.saturating_sub(dw(&head)));
+            s.push_str("\x1b[1;33m");
+            s.push_str(&head);
+            s.push_str(&fill);
+            s.push_str("\x1b[0m\x1b[K\r\n");
+            for (line, kind) in detail {
+                s.push_str(sgr(*kind));
+                s.push_str(&fit_ellipsis(line, cols));
+                s.push_str("\x1b[0m\x1b[K\r\n");
             }
         }
-        s.push_str("\x1b[90m");
-        s.push_str(&fit(
-            &format!(" {} {}", i18n::t("approval_reason"), a.reason),
-            self.cols,
-        ));
-        s.push_str("\x1b[0m\x1b[K\r\n\r\n");
-        s.push_str("\x1b[1;33m");
-        s.push_str(&fit(&format!(" {}", i18n::t("approval_keys")), self.cols));
-        s.push_str("\x1b[0m\x1b[K");
+        if let Some(r) = &v.reason {
+            s.push_str("\x1b[90m");
+            s.push_str(&fit_ellipsis(r, cols));
+            s.push_str("\x1b[0m\x1b[K\r\n");
+        }
+        let mut cursor: Option<(usize, usize)> = None;
+        let row0 = self.rows - v.options.len();
+        for (i, opt) in v.options.iter().enumerate() {
+            let selected = i == v.sel;
+            let mark = if selected { "\u{25b8}" } else { " " };
+            let head = format!("{mark} {}. ", i + 1);
+            if selected && v.feedback_opt == Some(i) {
+                if let Some(buf) = &v.typing {
+                    // Feedback field: keep the tail visible.
+                    let room = cols.saturating_sub(dw(&head) + 1);
+                    let text: String = buf.iter().collect();
+                    let mut shown = String::new();
+                    let mut w = 0;
+                    for ch in text.chars().rev() {
+                        let cw = Scr::cw(ch);
+                        if w + cw > room {
+                            break;
+                        }
+                        shown.insert(0, ch);
+                        w += cw;
+                    }
+                    s.push_str("\x1b[1;36m");
+                    s.push_str(&head);
+                    s.push_str("\x1b[0m");
+                    if shown.is_empty() {
+                        s.push_str("\x1b[90m");
+                        s.push_str(&fit(i18n::t("choice_feedback_hint"), room));
+                        s.push_str("\x1b[0m");
+                    } else {
+                        s.push_str(&shown);
+                    }
+                    cursor = Some((row0 + i + 1, dw(&head) + w + 1));
+                    s.push_str("\x1b[K");
+                    if i + 1 < v.options.len() {
+                        s.push_str("\r\n");
+                    }
+                    continue;
+                }
+            }
+            s.push_str(if selected { "\x1b[1;36m" } else { "\x1b[0;37m" });
+            s.push_str(&fit_ellipsis(&format!("{head}{opt}"), cols));
+            s.push_str("\x1b[0m\x1b[K");
+            if i + 1 < v.options.len() {
+                s.push_str("\r\n");
+            }
+        }
+        if let Some((r, c)) = cursor {
+            s.push_str(&format!("\x1b[{r};{c}H\x1b[?25h"));
+        }
         let mut out = std::io::stdout();
         let _ = out.write_all(s.as_bytes());
         let _ = out.flush();
+    }
+
+    /// Run a `ChoiceView` until the user picks: digits pick directly, ↑↓ +
+    /// Enter pick the highlighted row, PgUp/PgDn scroll a full-screen body,
+    /// Esc cancels (or leaves the feedback field).
+    fn run_choice(&mut self, view: ChoiceView) -> Choice {
+        self.approval = Some(view);
+        let mut utf8: Vec<u8> = Vec::new();
+        let result = loop {
+            self.draw();
+            let Some(ev) = self.read_key_event() else { continue };
+            let n_opts = self.approval.as_ref().map(|v| v.options.len()).unwrap_or(0);
+            let body = self.approval.as_ref().map(|v| self.choice_body_rows(v)).unwrap_or(1);
+            let Some(v) = self.approval.as_mut() else { break Choice::Cancel };
+            if let Some(buf) = v.typing.as_mut() {
+                match ev {
+                    KeyEvent::Esc => v.typing = None,
+                    KeyEvent::Char(0x03) => break Choice::Cancel,
+                    KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) | KeyEvent::ShiftEnter => {
+                        break Choice::Feedback(buf.iter().collect::<String>().trim().to_string())
+                    }
+                    KeyEvent::Char(0x7f) | KeyEvent::Char(0x08) => {
+                        buf.pop();
+                        utf8.clear();
+                    }
+                    KeyEvent::Char(0x15) => buf.clear(),
+                    KeyEvent::Char(b) if (0x20..0x7f).contains(&b) => {
+                        utf8.clear();
+                        if buf.len() < 400 {
+                            buf.push(b as char);
+                        }
+                    }
+                    KeyEvent::Char(b) if b >= 0x80 => {
+                        utf8.push(b);
+                        let need = match utf8[0] {
+                            0xf0..=0xf4 => 4,
+                            0xe0..=0xef => 3,
+                            0xc0..=0xdf => 2,
+                            _ => 1,
+                        };
+                        if utf8.len() >= need {
+                            if let Some(ch) = std::str::from_utf8(&utf8).ok().and_then(|t| t.chars().next()) {
+                                if buf.len() < 400 {
+                                    buf.push(ch);
+                                }
+                            }
+                            utf8.clear();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let pick = |v: &mut ChoiceView, i: usize| -> Option<Choice> {
+                if v.feedback_opt == Some(i) {
+                    v.sel = i;
+                    v.typing = Some(Vec::new());
+                    None
+                } else {
+                    Some(Choice::Picked(i))
+                }
+            };
+            match ev {
+                KeyEvent::Esc | KeyEvent::Char(0x03) => break Choice::Cancel,
+                // The old strict-mode keys keep working: y = 1, n = No.
+                KeyEvent::Char(b'y') | KeyEvent::Char(b'Y') if v.feedback_opt.is_some() => {
+                    break Choice::Picked(0)
+                }
+                KeyEvent::Char(b'n') | KeyEvent::Char(b'N') if v.feedback_opt.is_some() => {
+                    break Choice::Cancel
+                }
+                KeyEvent::Up => v.sel = if v.sel == 0 { n_opts.saturating_sub(1) } else { v.sel - 1 },
+                KeyEvent::Down => v.sel = (v.sel + 1) % n_opts.max(1),
+                KeyEvent::PageUp => v.scroll = v.scroll.saturating_sub(body),
+                KeyEvent::PageDown => {
+                    let max = v.detail.len().saturating_sub(body);
+                    v.scroll = (v.scroll + body).min(max);
+                }
+                KeyEvent::Home => v.scroll = 0,
+                KeyEvent::End => v.scroll = v.detail.len().saturating_sub(body),
+                KeyEvent::Char(d @ b'1'..=b'9') if ((d - b'1') as usize) < n_opts => {
+                    if let Some(c) = pick(v, (d - b'1') as usize) {
+                        break c;
+                    }
+                }
+                KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
+                    let i = v.sel;
+                    if let Some(c) = pick(v, i) {
+                        break c;
+                    }
+                }
+                _ => {}
+            }
+        };
+        self.approval = None;
+        self.draw();
+        result
+    }
+
+    /// `@` completions for the token at the cursor (empty when none).
+    fn completion_items(&self) -> Vec<String> {
+        if self.busy || self.comp_off || self.mask || self.menu.is_some() {
+            return Vec::new();
+        }
+        let Some((_, partial)) = crate::shortcuts::at_token(&self.input, self.cursor) else {
+            return Vec::new();
+        };
+        if let Some((key, items)) = self.comp_cache.borrow().as_ref() {
+            if *key == partial {
+                return items.clone();
+            }
+        }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+        let items = crate::shortcuts::complete(&partial, &cwd, 30);
+        *self.comp_cache.borrow_mut() = Some((partial, items.clone()));
+        items
+    }
+
+    fn draw_completion(&self, s: &mut String, items: &[String]) {
+        let rows = items.len().min(4);
+        if rows == 0 {
+            return;
+        }
+        let sel = self.comp_sel.min(items.len() - 1);
+        let start = if sel >= rows { sel + 1 - rows } else { 0 };
+        for (i, item) in items.iter().enumerate().skip(start).take(rows) {
+            let selected = i == sel;
+            s.push_str(if selected { "\x1b[1;36m" } else { "\x1b[90m" });
+            let mark = if selected { "\u{25b8}" } else { " " };
+            s.push_str(&fit_ellipsis(&format!("{mark} @{item}"), self.cols));
+            s.push_str("\x1b[0m\x1b[K\r\n");
+        }
+    }
+
+    /// Replace the `@token` at the cursor with the selected completion. A
+    /// directory keeps the popup open for the next level.
+    fn accept_completion(&mut self) {
+        let items = self.completion_items();
+        if items.is_empty() {
+            return;
+        }
+        let Some((start, _)) = crate::shortcuts::at_token(&self.input, self.cursor) else {
+            return;
+        };
+        let item = items[self.comp_sel.min(items.len() - 1)].clone();
+        let mut repl: Vec<char> = item.chars().collect();
+        if !item.ends_with('/') {
+            repl.push(' ');
+        }
+        let n = repl.len();
+        self.input.splice(start + 1..self.cursor, repl);
+        self.cursor = start + 1 + n;
+        self.comp_sel = 0;
+    }
+
+    /// Prompt glyph: `$` in bash mode (`!cmd`), `#` for a memory note.
+    fn prompt_glyph(&self) -> &'static str {
+        match self.input.first() {
+            Some('!') => "\x1b[1;35m$ \x1b[0m",
+            Some('#') => "\x1b[1;36m# \x1b[0m",
+            _ => "\x1b[1;33m> \x1b[0m",
+        }
     }
 
     fn draw_ask(&self, v: &AskView) {
@@ -1205,6 +1501,10 @@ impl Scr {
         let page_badge = format!("{}/{}", a.page + 1, total);
         let footer = match (&a.notice, a.submit, total > 1) {
             (Some(n), _, _) => format!(" {} | {}", i18n::t("artifact_back"), n),
+            (None, _, multi) if a.keys.is_some() => {
+                let k = a.keys.as_deref().unwrap_or("");
+                if multi { format!(" {k} | {page_badge}") } else { format!(" {k}") }
+            }
             (None, true, true) => format!(
                 " {} | {} | {} {} | s save",
                 i18n::t("artifact_send"),
@@ -1531,6 +1831,9 @@ impl Scr {
             EscChunk::Alt(x) => {
                 if x == b'\r' || x == b'\n' {
                     KeyEvent::ShiftEnter
+                } else if x == 0x09 {
+                    // Some keymaps send Shift+Tab as Esc Tab.
+                    KeyEvent::BackTab
                 } else {
                     KeyEvent::Char(x)
                 }
@@ -1608,7 +1911,7 @@ impl Scr {
 
     /// Visible transcript rows, mirroring `draw()`'s layout.
     fn body_rows(&self) -> usize {
-        let pal_rows = self.palette_items().len().min(4);
+        let pal_rows = self.palette_items().len().min(4) + self.completion_items().len().min(4);
         let think_rows = if self.think_active {
             self.think_lines.len().min(4)
         } else {
@@ -2262,6 +2565,29 @@ impl Scr {
             };
             // Dismiss the one-time startup version banner on first interaction.
             self.startup_notice = None;
+            // `@` path completion owns the arrows, Enter/→ and Esc while open.
+            let comp_n = self.completion_items().len();
+            if comp_n > 0 {
+                match ev {
+                    KeyEvent::Up => {
+                        self.comp_sel = self.comp_sel.saturating_sub(1);
+                        continue;
+                    }
+                    KeyEvent::Down => {
+                        self.comp_sel = (self.comp_sel + 1).min(comp_n - 1);
+                        continue;
+                    }
+                    KeyEvent::Right | KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
+                        self.accept_completion();
+                        continue;
+                    }
+                    KeyEvent::Esc => {
+                        self.comp_off = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             // Navigation keys are handled before the byte dispatch: they are
             // decoded sequences, not characters.
             let b = match ev {
@@ -2335,6 +2661,10 @@ impl Scr {
                     if self.cursor < self.input.len() {
                         self.input.remove(self.cursor);
                     }
+                    continue;
+                }
+                KeyEvent::BackTab => {
+                    crate::perms::cycle();
                     continue;
                 }
             };
@@ -2419,6 +2749,8 @@ impl Scr {
                         self.cursor -= 1;
                         self.input.remove(self.cursor);
                     }
+                    self.comp_off = false;
+                    self.comp_sel = 0;
                 }
                 0x15 => {
                     self.input.clear();
@@ -2456,6 +2788,8 @@ impl Scr {
                         self.input.insert(self.cursor, b as char);
                         self.cursor += 1;
                         self.palette_sel = 0;
+                        self.comp_off = false;
+                        self.comp_sel = 0;
                     }
                 }
                 0x80..=0xff => self.utf8_push(b),
@@ -2508,6 +2842,20 @@ fn expand_args(raw: &str, cols: usize, max_rows: usize) -> Vec<String> {
         out.push(format!("  \u{2026} more: CtrlO"));
     }
     out
+}
+
+/// Permission-mode badge at the start of the status row (`▸▸ edits`,
+/// `∥ plan`, `!! bypass`; nothing in default mode). Returns the cells used.
+fn push_mode_badge(s: &mut String) -> usize {
+    match crate::perms::badge(crate::perms::mode()) {
+        Some((text, sgr)) => {
+            s.push_str(sgr);
+            s.push_str(text);
+            s.push_str("\x1b[0m ");
+            dw(text) + 1
+        }
+        None => 0,
+    }
 }
 
 fn wrap(text: &str) -> Vec<String> {
@@ -3115,10 +3463,23 @@ notified first with the concrete block reason. Do NOT blindly retry the identica
 First judge whether the operation is genuinely necessary or if a safer workspace-local or \
 read-only alternative accomplishes the goal. If it IS truly necessary, retry the exact \
 same call with `request_user_approval: true` and `approval_reason` set to the prior block \
-reason (plus a brief justification) so the TUI prompts the user directly (`[y] allow` / \
-`[n] reject`). Never set `request_user_approval: true` preemptively before a call is \
-blocked. If the user rejects the confirmation prompt (`rejected by the user`), accept the \
-refusal without retrying and explain the outcome.
+reason (plus a brief justification) so the TUI prompts the user directly (`1 Yes` / \
+`2 Yes, don't ask again` / `3 No`). Never set `request_user_approval: true` preemptively \
+before a call is blocked. If the user rejects the confirmation prompt (`rejected by the \
+user`), accept the refusal without retrying and explain the outcome; when the rejection \
+carries the user's words, do what they said instead.
+- The user also sets allow/ask/deny rules (`denied by the permission rule ...` is final) \
+and cycles permission modes with Shift+Tab: `default` (file edits and non-safe commands \
+ask first), `acceptEdits` (workspace edits run without asking), `plan`, `bypass`. A \
+`[permission mode: ...]` note at the start of a user message announces a change.
+
+PLAN MODE
+- In plan mode only read-only tools run (`read_file`, `list_dir`, `glob`, `grep`, web \
+reads, read-only `bash`, `todo_write`, `ask_user`); edits and commands are refused. \
+Research the request, then call `exit_plan_mode` with a concise numbered Markdown plan \
+(steps, files to change, how you will verify). Approval switches the mode and you \
+continue implementing in the same turn; if the user keeps planning, revise the plan with \
+their feedback and call `exit_plan_mode` again. Never call it outside plan mode.
 
 MEMORY
 - `memory_read` / `memory_search`: inspect project (`./AGENTS.md`) and global \
@@ -3625,6 +3986,18 @@ impl<'a> harness::Ui for TermUi<'a> {
                 // about to take over the whole screen, so only its title is
                 // worth a card line.
                 self.scr.push(&format!("* {name}"), K_TOOL);
+                // Measure a file write before it runs: the `+N -M path` card
+                // replaces the result preview once it settles.
+                if crate::perms::is_edit_tool(&name) {
+                    if let Some(p) = crate::json::parse(&args)
+                        .and_then(|a| crate::diff::for_call(&name, &a))
+                    {
+                        if self.scr.edit_cards.len() >= 16 {
+                            self.scr.edit_cards.remove(0);
+                        }
+                        self.scr.edit_cards.push((id.clone(), p.stat_line()));
+                    }
+                }
                 let cols = self.scr.cols;
                 if name == "artifact" {
                     if !title.is_empty() {
@@ -3683,6 +4056,13 @@ impl<'a> harness::Ui for TermUi<'a> {
                     format!("  \u{2514} {took:.1}s {verdict}")
                 };
                 self.scr.push(&settled_line, K_TOOL);
+                if let Some(pos) = self.scr.edit_cards.iter().position(|(i, _)| *i == id) {
+                    let (_, card) = self.scr.edit_cards.remove(pos);
+                    if !is_error {
+                        self.scr.push(&fit_dots(&format!("  \u{21b3} {card}"), cols), K_ADD);
+                        return;
+                    }
+                }
                 let preview = first_lines(&content, if is_error { 3 } else { 1 });
                 if !preview.trim().is_empty() {
                     let kind = if is_error { K_ERR } else { K_RES };
@@ -3742,24 +4122,37 @@ impl<'a> harness::Ui for TermUi<'a> {
     }
 
     fn confirm(&mut self, request: &crate::sandbox::Approval) -> bool {
-        self.scr.approval = Some(ApprovalView {
-            tool: request.tool.clone(),
-            args: request.args.clone(),
-            reason: request.reason.clone(),
-        });
-        self.scr.draw();
-        let verdict = loop {
-            match self.scr.read_key_timeout() {
-                Some(b'y') | Some(b'Y') => break true,
-                Some(b'n') | Some(b'N') | Some(0x1b) | Some(0x03) => break false,
-                Some(_) => {}
-                None => {}
-            }
-        };
-        self.scr.approval = None;
-        self.scr.draw();
-        // read_key_timeout leaves VMIN=1; the turn's pump needs VMIN=0 again.
+        !matches!(self.approve(request), crate::sandbox::Verdict::No(_))
+    }
+
+    fn approve(&mut self, request: &crate::sandbox::Approval) -> crate::sandbox::Verdict {
+        let view = approval_view(request);
+        let choice = self.scr.run_choice(view);
+        // read_key_event leaves VMIN=1; the turn's pump needs VMIN=0 again.
         poll_mode(true);
+        match choice {
+            Choice::Picked(0) => crate::sandbox::Verdict::Yes,
+            Choice::Picked(1) if request.rule.is_some() || request.edits => {
+                crate::sandbox::Verdict::Always
+            }
+            Choice::Picked(_) | Choice::Cancel => crate::sandbox::Verdict::No(String::new()),
+            Choice::Feedback(text) => crate::sandbox::Verdict::No(text),
+        }
+    }
+
+    fn perm_mode(&self) -> Option<crate::perms::PermMode> {
+        Some(crate::perms::mode())
+    }
+
+    fn review_plan(&mut self, plan: &str) -> crate::perms::PlanVerdict {
+        let verdict = review_plan_screen(self.scr, plan);
+        poll_mode(true);
+        let note = match &verdict {
+            crate::perms::PlanVerdict::ApproveAuto => i18n::t("plan_approved_auto"),
+            crate::perms::PlanVerdict::ApproveAsk => i18n::t("plan_approved_ask"),
+            _ => i18n::t("plan_kept"),
+        };
+        self.scr.push(note, K_DIM);
         verdict
     }
 
@@ -4189,6 +4582,12 @@ impl<'a> harness::Ui for TermUi<'a> {
                 }
                 KeyEvent::Char(k) if k >= 0x80 => {
                     self.scr.utf8_push(k);
+                    changed = true;
+                }
+                KeyEvent::BackTab => {
+                    // The gate reads the mode at every call, so a switch
+                    // mid-turn applies to the very next tool call.
+                    crate::perms::cycle();
                     changed = true;
                 }
                 KeyEvent::Char(_) => {}
@@ -7160,6 +7559,387 @@ fn maybe_show_tips(scr: &mut Scr, config_rc: &ConfigRc) {
 /// Effective tool set: capability-filtered base registry, feature tools,
 /// creator tools while creator mode is on, minus `disabled_tools`, deduplicated
 /// across the whole set so an MCP server can never collide with a built-in.
+// ------------------------------------------------------------ permissions UI
+
+/// Build the approval prompt: the tool and a one-line summary (or a colour
+/// diff for file writes), then Claude Code's three choices.
+fn approval_view(req: &crate::sandbox::Approval) -> ChoiceView {
+    let mut detail: Vec<(String, u8)> = Vec::new();
+    let full;
+    let title = match req.diff.as_ref().filter(|d| !d.lines.is_empty()) {
+        Some(d) => {
+            let verb = if d.new_file {
+                i18n::t("perm_create")
+            } else if req.tool == "write_file" {
+                i18n::t("perm_write")
+            } else {
+                i18n::t("perm_edit")
+            };
+            for (tag, text) in &d.lines {
+                let (prefix, kind) = match tag {
+                    '+' => ("+", K_ADD),
+                    '-' => ("-", K_DEL),
+                    '@' => ("", K_DIM),
+                    _ => (" ", K_NORM),
+                };
+                detail.push((format!("{prefix}{}", text.replace('\t', "    ")), kind));
+            }
+            full = true;
+            format!("{verb} {}  +{} -{}", d.path, d.added, d.removed)
+        }
+        None => {
+            for raw in req.args.lines() {
+                let t = raw.trim_start();
+                let kind = if t.starts_with("- ") {
+                    K_DEL
+                } else if t.starts_with("+ ") {
+                    K_ADD
+                } else {
+                    K_NORM
+                };
+                for line in wrap(raw) {
+                    detail.push((line, kind));
+                }
+            }
+            // A long command does not fit the inline panel: give it the
+            // scrollable full screen instead of cutting it.
+            full = detail.len() > 3;
+            req.tool.clone()
+        }
+    };
+    let mut options = vec![i18n::t("perm_yes").to_string()];
+    if req.edits {
+        options.push(i18n::t("perm_yes_edits").to_string());
+    } else if let Some(rule) = &req.rule {
+        options.push(i18n::tf("perm_yes_rule", &[rule]));
+    }
+    options.push(i18n::t("perm_no_feedback").to_string());
+    let feedback_opt = Some(options.len() - 1);
+    ChoiceView {
+        title,
+        detail,
+        reason: Some(format!("{} {}", i18n::t("approval_reason"), req.reason)),
+        options,
+        sel: 0,
+        feedback_opt,
+        typing: None,
+        full,
+        scroll: 0,
+    }
+}
+
+/// `exit_plan_mode`: the plan full screen (paged like an artifact) with
+/// Claude Code's three answers.
+fn review_plan_screen(scr: &mut Scr, plan: &str) -> crate::perms::PlanVerdict {
+    use crate::perms::PlanVerdict;
+    let rows = scr.artifact_body_rows();
+    let cols = scr.cols;
+    let body = if plan.trim().is_empty() { "(empty plan)" } else { plan.trim() };
+    let mut a = Artifact::from_markdown(i18n::t("plan_title"), body, rows, cols);
+    a.theme = crate::artifact::Theme::Info;
+    a.keys = Some(i18n::t("plan_keys").to_string());
+    let prev = scr.artifact.replace(a);
+    let verdict = loop {
+        scr.draw();
+        let Some(ev) = scr.read_key_event() else { continue };
+        match ev {
+            KeyEvent::Char(b'1') | KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
+                break PlanVerdict::ApproveAuto
+            }
+            KeyEvent::Char(b'2') => break PlanVerdict::ApproveAsk,
+            KeyEvent::Char(b'3') => {
+                let shown = scr.artifact.take();
+                let view = ChoiceView {
+                    title: i18n::t("plan_keep_title").to_string(),
+                    detail: Vec::new(),
+                    reason: None,
+                    options: vec![String::new()],
+                    sel: 0,
+                    feedback_opt: Some(0),
+                    typing: Some(Vec::new()),
+                    full: false,
+                    scroll: 0,
+                };
+                match scr.run_choice(view) {
+                    Choice::Feedback(text) => break PlanVerdict::Keep(text),
+                    _ => scr.artifact = shown,
+                }
+            }
+            KeyEvent::Esc | KeyEvent::Char(0x03) => break PlanVerdict::Keep(String::new()),
+            other => {
+                scr.handle_artifact_event(other);
+                if scr.artifact.is_none() {
+                    break PlanVerdict::Keep(String::new());
+                }
+            }
+        }
+    };
+    scr.artifact = prev;
+    verdict
+}
+
+/// `!cmd`: run it in the shell now (Esc stops it), show the output, and keep
+/// command + output for the model's next message.
+fn run_bang(scr: &mut Scr, cmd: &str) {
+    if !scr.splash_done {
+        scr.lines.clear();
+        scr.scroll = 0;
+        scr.splash_done = true;
+        scr.art_on = false;
+    }
+    scr.push(&format!("! {cmd}"), K_USER);
+    scr.busy = true;
+    scr.live = Some((1, i18n::t("bang_running").to_string()));
+    scr.draw();
+    poll_mode(true);
+    let t0 = std::time::Instant::now();
+    let run = {
+        let view: &Scr = &*scr;
+        shortcuts::run_shell(cmd, || {
+            matches!(
+                view.read_key_event_now(),
+                Some(KeyEvent::Esc) | Some(KeyEvent::Char(0x03))
+            )
+        })
+    };
+    poll_mode(false);
+    scr.busy = false;
+    scr.live = None;
+    let text = strip_ansi(&run.output);
+    let lines: Vec<&str> = text.lines().collect();
+    const SHOW: usize = 12;
+    let hidden = lines.len().saturating_sub(SHOW);
+    if hidden > 0 {
+        scr.push(&format!("  \u{2026} {}", i18n::tf("bang_more", &[&hidden.to_string()])), K_DIM);
+    }
+    for l in &lines[hidden..] {
+        scr.push(&format!("  {l}"), K_RES);
+    }
+    let failed = run.cancelled || run.code != Some(0);
+    if run.cancelled {
+        scr.push(&format!("  \u{2514} {}", i18n::t("bang_interrupted")), K_ERR);
+    } else if run.code != Some(0) {
+        let code = run.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+        scr.push(&format!("  \u{2514} {}", i18n::tf("bang_exit", &[&code])), K_ERR);
+    } else if lines.is_empty() {
+        scr.push(&format!("  \u{2514} {}", i18n::t("bang_no_output")), K_DIM);
+    }
+    if scr.tool_log.len() >= 20 {
+        scr.tool_log.remove(0);
+    }
+    scr.tool_log.push(ToolLogEntry {
+        name: "!".into(),
+        args: cmd.to_string(),
+        content: text.chars().take(6000).collect(),
+        is_error: failed,
+        secs: t0.elapsed().as_secs_f32(),
+    });
+    if scr.pending_ctx.len() >= 8 {
+        scr.pending_ctx.remove(0);
+    }
+    scr.pending_ctx.push(shortcuts::shell_context(cmd, &run));
+    scr.draw();
+}
+
+/// `#note`: append a bullet to AGENTS.md. With a workspace AGENTS.md the user
+/// picks project or user memory (Claude Code asks the same).
+fn add_memory_note(scr: &mut Scr, note: &str) {
+    if !scr.splash_done {
+        scr.lines.clear();
+        scr.scroll = 0;
+        scr.splash_done = true;
+        scr.art_on = false;
+    }
+    scr.push(&format!("# {note}"), K_USER);
+    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let scope = if cwd.join("AGENTS.md").is_file() {
+        let view = ChoiceView {
+            title: i18n::t("mem_where").to_string(),
+            detail: Vec::new(),
+            reason: None,
+            options: vec![
+                i18n::t("mem_opt_project").to_string(),
+                i18n::t("mem_opt_user").to_string(),
+            ],
+            sel: 0,
+            feedback_opt: None,
+            typing: None,
+            full: false,
+            scroll: 0,
+        };
+        match scr.run_choice(view) {
+            Choice::Picked(0) => "project",
+            Choice::Picked(_) => "global",
+            _ => {
+                scr.push(i18n::t("mem_cancelled"), K_DIM);
+                return;
+            }
+        }
+    } else {
+        "global"
+    };
+    match crate::instructions::write_memory(scope, &format!("- {note}"), false) {
+        Ok(path) => scr.push(
+            &i18n::tf("mem_saved", &[&crate::config::home_shorten(&path)]),
+            K_DIM,
+        ),
+        Err(e) => scr.push(&e, K_ERR),
+    }
+}
+
+/// Generic menu over `items`; Enter returns the row, Esc/q returns None.
+fn pick(scr: &mut Scr, title: &str, items: Vec<MenuItem>, hint: &str, sel: usize) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut sel = sel.min(items.len() - 1);
+    let page = scr.rows.saturating_sub(3).max(1);
+    loop {
+        scr.menu = Some(Menu {
+            title: title.to_string(),
+            items: items.clone(),
+            sel,
+            hint: hint.to_string(),
+            preview: None,
+        });
+        scr.draw();
+        let Some(ev) = scr.read_key_event() else { continue };
+        match ev {
+            KeyEvent::Up => sel = sel.saturating_sub(1),
+            KeyEvent::Down => sel = (sel + 1).min(items.len() - 1),
+            KeyEvent::PageUp => sel = sel.saturating_sub(page),
+            KeyEvent::PageDown => sel = (sel + page).min(items.len() - 1),
+            KeyEvent::Home => sel = 0,
+            KeyEvent::End => sel = items.len() - 1,
+            KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
+                scr.menu = None;
+                scr.draw();
+                return Some(sel);
+            }
+            KeyEvent::Esc | KeyEvent::Char(0x03) | KeyEvent::Char(b'q') => {
+                scr.menu = None;
+                scr.draw();
+                return None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `/memory`: the AGENTS.md files dst loads; Enter opens one in the viewer.
+fn memory_menu(scr: &mut Scr) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let files = [
+        ("project", cwd.join("AGENTS.md")),
+        ("project", cwd.join(".dst").join("AGENTS.md")),
+        ("user", crate::config::home().join("AGENTS.md")),
+    ];
+    let items: Vec<MenuItem> = files
+        .iter()
+        .map(|(scope, path)| {
+            let shown = crate::config::home_shorten(&path.display().to_string());
+            let shown = match path.strip_prefix(&cwd) {
+                Ok(rel) if *scope == "project" => format!("./{}", rel.display()),
+                _ => shown,
+            };
+            let value = match std::fs::read_to_string(path) {
+                Ok(t) => i18n::tf("mem_lines", &[&t.lines().count().to_string()]),
+                Err(_) => i18n::t("mem_missing").to_string(),
+            };
+            MenuItem { label: format!("{scope:<8}{shown}"), value }
+        })
+        .collect();
+    let Some(i) = pick(scr, i18n::t("mem_title"), items, i18n::t("mem_hint"), 0) else {
+        return;
+    };
+    let path = &files[i].1;
+    let shown = crate::config::home_shorten(&path.display().to_string());
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let rows = scr.artifact_body_rows();
+            let cols = scr.cols;
+            scr.artifact = Some(Artifact::from_plain(shown, &text, rows, cols));
+            scr.draw();
+        }
+        Err(_) => scr.push(&i18n::tf("mem_none", &[&shown]), K_DIM),
+    }
+}
+
+/// `/permissions`: mode, add rules (saved to ~/.dst/settings.json), and the
+/// rule list (save a session rule, remove a rule).
+fn permissions_menu(scr: &mut Scr) {
+    use crate::perms::{Kind, Source};
+    let mut sel = 0usize;
+    loop {
+        let rules = crate::perms::list();
+        let mut items = vec![
+            MenuItem {
+                label: i18n::t("perm_menu_mode").into(),
+                value: crate::perms::mode().as_str().into(),
+            },
+            MenuItem { label: i18n::t("perm_menu_add_allow").into(), value: String::new() },
+            MenuItem { label: i18n::t("perm_menu_add_ask").into(), value: String::new() },
+            MenuItem { label: i18n::t("perm_menu_add_deny").into(), value: String::new() },
+        ];
+        for (kind, rule, src) in &rules {
+            items.push(MenuItem {
+                label: format!("{:<6}{rule}", kind.as_str()),
+                value: src.as_str().into(),
+            });
+        }
+        let Some(i) = pick(scr, i18n::t("perm_menu_title"), items, i18n::t("perm_menu_hint"), sel)
+        else {
+            return;
+        };
+        sel = i;
+        match i {
+            0 => {
+                crate::perms::cycle();
+            }
+            1..=3 => {
+                let kind = [Kind::Allow, Kind::Ask, Kind::Deny][i - 1];
+                let Some(text) = menu_prompt(scr, i18n::t("perm_menu_rule_prompt"), false) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                match crate::perms::persist(kind, &text) {
+                    Ok(()) => scr.push(
+                        &i18n::tf("perm_rule_saved", &[kind.as_str(), &text]),
+                        K_DIM,
+                    ),
+                    Err(e) => scr.push(&e, K_ERR),
+                }
+            }
+            _ => {
+                let Some((kind, rule, src)) = rules.get(i - 4).cloned() else { continue };
+                if src == Source::Project {
+                    let path = crate::perms::project_settings_path().display().to_string();
+                    scr.push(&i18n::tf("perm_project_ro", &[&path]), K_DIM);
+                    continue;
+                }
+                let mut actions: Vec<(&str, MenuItem)> = Vec::new();
+                if src == Source::Session {
+                    actions.push(("save", MenuItem { label: i18n::t("perm_menu_persist").into(), value: String::new() }));
+                }
+                actions.push(("remove", MenuItem { label: i18n::t("perm_menu_remove").into(), value: String::new() }));
+                let title = format!("{} {rule}", kind.as_str());
+                let labels: Vec<MenuItem> = actions.iter().map(|(_, m)| m.clone()).collect();
+                let Some(a) = pick(scr, &title, labels, i18n::t("choose_hint"), 0) else { continue };
+                let result = match actions[a].0 {
+                    "save" => crate::perms::persist(kind, &rule),
+                    _ => crate::perms::remove(kind, &rule, src),
+                };
+                if let Err(e) = result {
+                    scr.push(&e, K_ERR);
+                }
+                sel = sel.min(3 + crate::perms::list().len());
+            }
+        }
+    }
+}
+
 fn build_registry(
     caps: config::Capabilities,
     creator: bool,
@@ -7172,6 +7952,7 @@ fn build_registry(
     reg.extend(bg::tool_defs());
     reg.extend(instructions::tool_defs());
     reg.extend(todo::tool_defs());
+    reg.extend(perms::tool_defs());
     if creator {
         reg.extend(apps::tool_defs());
         reg.extend(skills::tool_defs());
@@ -7563,6 +8344,8 @@ start another one in a different terminal or tmux window"
 
     scr.seed_splash(&cfg.model);
     onboarding(&mut scr, &config_rc);
+    // Permission rules + starting mode (after onboarding picked sandbox.mode).
+    perms::init(&config_rc.borrow().sandbox_mode);
     maybe_show_tips(&mut scr, &config_rc);
     flush_onboard_notice(&mut scr);
     scr.startup_notice = Some(startup_version_notice(&config_rc.borrow()));
@@ -7637,10 +8420,14 @@ start another one in a different terminal or tmux window"
     // dispatch it as a command if it starts with `/` (a queued `/clear` must
     // not be sent to the model as chat).
     let mut pending_line: Option<String> = None;
+    // `pending_line` holds an internal prompt (/init): no history entry, no
+    // shortcut parsing.
+    let mut pending_internal = false;
     loop {
         // A queued command is a human instruction: it must run before the
         // goal driver spends another autonomous round (DSH's driver waits for
         // competing queued prompts instead of starving them).
+        let internal = std::mem::take(&mut pending_internal);
         let (line, label) = if let Some(q) = pending_line.take() {
             (q, None)
         } else {
@@ -7654,8 +8441,37 @@ start another one in a different terminal or tmux window"
         };
         // Slash commands are human commands: they run here and never become a
         // model message (the same contract as DSH's command registry).
-        if label.is_none() {
+        if label.is_none() && !internal {
             scr.history_push(&line);
+        }
+        // Claude Code prompt shortcuts: `!cmd` runs in the shell now, `#note`
+        // goes to AGENTS.md. Neither is a model turn.
+        if label.is_none() && !internal {
+            if let Some(cmd_line) = shortcuts::bash_command(&line) {
+                run_bang(&mut scr, cmd_line);
+                continue;
+            }
+            if let Some(note) = shortcuts::memory_note(&line) {
+                add_memory_note(&mut scr, note);
+                continue;
+            }
+            match cmd::command_name(&line) {
+                Some("init") => {
+                    scr.prompt_label = Some("/init".to_string());
+                    pending_line = Some(shortcuts::INIT_PROMPT.to_string());
+                    pending_internal = true;
+                    continue;
+                }
+                Some("memory") => {
+                    memory_menu(&mut scr);
+                    continue;
+                }
+                Some("permissions") => {
+                    permissions_menu(&mut scr);
+                    continue;
+                }
+                _ => {}
+            }
         }
         if label.is_none() && line.starts_with('/') {
             let goal_before = goal::current();
@@ -7758,7 +8574,11 @@ start another one in a different terminal or tmux window"
                 }
                 if out.config_wizard {
                     let creator_before = config_rc.borrow().creator;
+                    let sandbox_before = config_rc.borrow().sandbox_mode.clone();
                     config_menu(&mut scr, &config_rc);
+                    if sandbox_before != config_rc.borrow().sandbox_mode {
+                        perms::init(&config_rc.borrow().sandbox_mode);
+                    }
                     if creator_before != config_rc.borrow().creator {
                         let n = crate::apps::load().len().to_string();
                         if config_rc.borrow().creator {
@@ -7997,6 +8817,28 @@ start another one in a different terminal or tmux window"
             for a in &images {
                 scr.push(&format!("  {}", a.placeholder()), K_DIM);
             }
+            // What the model receives: `@path` attachments after the text,
+            // the permission-mode note and `!cmd` context before it.
+            let mut model_input = submit.clone();
+            if label.is_none() {
+                let refs = shortcuts::at_refs(&submit);
+                if !refs.is_empty() {
+                    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+                    let (block, notes) = shortcuts::attach(&refs, &cwd);
+                    for (note, bad) in notes {
+                        scr.push(&format!("  \u{21b3} {note}"), if bad { K_ERR } else { K_DIM });
+                    }
+                    model_input.push_str(&block);
+                }
+            }
+            let mut preface: Vec<String> = Vec::new();
+            if let Some(n) = perms::take_mode_note() {
+                preface.push(n);
+            }
+            preface.extend(scr.pending_ctx.drain(..));
+            if !preface.is_empty() {
+                model_input = format!("{}\n\n{model_input}", preface.join("\n\n"));
+            }
             turn_no += 1;
             // DSH clears its todo projection at every turn/start: a plan is for
             // the work in front of the model, not a stale cross-turn list.
@@ -8063,7 +8905,7 @@ start another one in a different terminal or tmux window"
                 };
                 let live_reg = shared_reg.borrow();
                 last_report = Some(harness::run_turn(
-                    &cfg, &opts, &mut m, &live_reg, &submit, &images, &mut ui,
+                    &cfg, &opts, &mut m, &live_reg, &model_input, &images, &mut ui,
                 ));
             }
             goal::set_in_round(false);
@@ -8130,7 +8972,11 @@ start another one in a different terminal or tmux window"
             }
             next = match scr.queue.first() {
                 None => None,
-                Some(q) if q.starts_with('/') => {
+                Some(q)
+                    if q.starts_with('/')
+                        || shortcuts::bash_command(q).is_some()
+                        || shortcuts::memory_note(q).is_some() =>
+                {
                     pending_line = Some(scr.queue.remove(0));
                     None
                 }

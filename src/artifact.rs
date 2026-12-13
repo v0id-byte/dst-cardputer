@@ -114,6 +114,9 @@ pub struct Artifact {
     pub submit: bool,
     /// Clean ANSI-free text exported by `s`.
     pub save_text: String,
+    /// Footer key hints that replace the default "Esc back" footer (the plan
+    /// review shows its three answers here).
+    pub keys: Option<String>,
 }
 
 impl Artifact {
@@ -209,6 +212,7 @@ impl Artifact {
             notice: None,
             submit: false,
             save_text: text.to_string(),
+            keys: None,
         }
     }
 
@@ -465,6 +469,7 @@ impl ArtifactSpec {
                 notice: None,
                 submit: false,
                 save_text,
+                keys: None,
             },
             overflowed_pages,
         }
