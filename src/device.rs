@@ -899,6 +899,15 @@ fn camera_exec(a: &J) -> Result<J, Fail> {
         .arg(h.to_string())
         .arg("-o")
         .arg(&path);
+    let ev = crate::tool::num_arg(a, "ev").unwrap_or(0.0).clamp(-4.0, 4.0).round() as i32;
+    if ev != 0 {
+        cmd.arg("--ev").arg(ev.to_string());
+    }
+    if let Some(m) = crate::tool::str_arg(a, "metering") {
+        if matches!(m.as_str(), "centre" | "spot" | "average") {
+            cmd.arg("--metering").arg(m);
+        }
+    }
     let (ok, err) = run_limited(&mut cmd, Duration::from_secs(20)).map_err(Fail::new)?;
     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if !ok || size == 0 {
@@ -1474,6 +1483,20 @@ only capture when the user asked to look at something.",
                 Param::opt("height", "integer", "Image height in pixels.").range(120, 1440).default_int(960),
                 Param::opt("look", "boolean", "Attach the photo so you can see it this turn (needs an image-capable model).")
                     .default_bool(false),
+                Param::opt(
+                    "ev",
+                    "integer",
+                    "Exposure compensation in stops. Raise it (e.g. 1-2) when the subject is backlit and came \
+out too dark; lower it when highlights are blown.",
+                )
+                .range(-4, 4)
+                .default_int(0),
+                Param::one_of_opt(
+                    "metering",
+                    "Metering mode: centre (default, centre-weighted), spot (expose for the centre spot, \
+good for a backlit face), average (whole frame).",
+                    &["centre", "spot", "average"],
+                ),
             ],
             concurrency_safe: false,
             access: Some(hw_access("camera")),
