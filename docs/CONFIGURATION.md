@@ -157,6 +157,52 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | `sandbox.judge_model` | empty | model used to judge ambiguous calls; empty = session model |
 | `sandbox.judge_max_tokens` | `48` | verdict budget, minimum 8 |
 
+`sandbox.mode` also sets the starting permission mode (`Shift+Tab` cycles it
+during a session):
+
+| `sandbox.mode` | starting mode | calls no rule decides |
+| --- | --- | --- |
+| `auto` | `acceptEdits` | danger rules refuse; anything else unknown gets the short LLM judge |
+| `strict` | `default` | the user is asked (`1 Yes` / `2 don't ask again` / `3 No + feedback`) |
+| `full` | `bypass` | run (bypass is only in the `Shift+Tab` cycle in this mode) |
+
+Read-only calls never prompt. In `default` mode workspace file edits ask
+first (with a diff); in `acceptEdits` they run; in `plan` only read-only
+tools run until the model's `exit_plan_mode` plan is approved.
+
+### Permission rules (`settings.json`)
+
+Rules live in `~/.dst/settings.json` (written by `/permissions`; other keys in
+the file are kept) and, read-only, in `./.dst/settings.json` of the workspace:
+
+```json
+{
+  "permissions": {
+    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/soren/proj/**)"],
+    "ask":   ["bash(git push:*)"],
+    "deny":  ["fetch(domain:example.com)", "bash(rm -rf:*)"],
+    "defaultMode": "acceptEdits"
+  }
+}
+```
+
+| rule | matches |
+| --- | --- |
+| `bash(git status:*)` | a command whose words start with `git status` (`git statusx` does not match) |
+| `bash(make test)` | exactly that command; `*` anywhere is a wildcard |
+| `edit_file(/home/soren/proj/**)` | `write_file`/`edit_file` on paths under the glob (`**` crosses directories, `*` and `?` stay within one; `~/` works) |
+| `read_file(./docs)` | a path or anything below it (relative paths are against the workspace) |
+| `fetch(domain:github.com)` | URLs on that host or its subdomains |
+| `bash`, `mcp__server` | every call of the tool / of that MCP server |
+
+Order: **deny wins**, then ask, then allow. A compound shell line
+(`a && b`, `a | b`) is denied or asked if any segment matches, and allowed
+only when every segment is allowed by a rule or is read-only; `$(...)` and
+backticks never match an allow rule. Tool names accept Claude Code spellings
+(`Bash`, `Edit`, `Write`, `Read`, `WebFetch`). `defaultMode` (`default`,
+`acceptEdits`, `plan`, `bypassPermissions`) overrides the starting mode;
+"don't ask again" answers are session rules until `/permissions` saves them.
+
 ## Patch rows (`insert:`)
 
 DSH composes plugin lists as rows of `{ id, name, config, disabled }`. dst uses

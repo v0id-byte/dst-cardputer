@@ -82,15 +82,29 @@ future parallel dispatcher (the A53 gains nothing from it today).
 
 ## Permission gate
 
-`src/sandbox.rs` classifies every call before it executes:
+`src/sandbox.rs::authorize_in` decides every call before it executes, with the
+live permission mode from `src/perms.rs`:
 
-1. **Safe rules** — read-only commands, `read_file`/`list_dir`, web reads, writes
-   under the workspace, skill-writing and app-run/test tools. Pass.
-2. **Danger rules** — `sudo`, `systemctl start|stop`, package managers, mounts,
-   writes under `/etc`, `/boot`, `/usr`, reboot. Refused with a reason.
-3. **Everything else** — in `auto` mode one short, cheap LLM call returns a
-   verdict; in `strict` mode the user gets a full-screen allow/reject dialog;
-   in `full` mode it runs.
+1. **Deny rules** (`settings.json`) — refused, in every mode.
+2. **Plan mode** — anything but read-only tools (and read-only `bash`) is
+   refused until `exit_plan_mode` is approved.
+3. **Bypass mode** — runs.
+4. **Allow rules**, and **safe rules** — read-only commands,
+   `read_file`/`list_dir`, web reads, writes under the workspace (those only in
+   `acceptEdits`; `default` asks with a diff), skill-writing and app-run/test
+   tools. Pass.
+5. **Ask rules** — the inline prompt: `1 Yes`, `2 Yes, don't ask again`
+   (adds a session rule, or switches to `acceptEdits` for edits), `3 No` with
+   optional feedback that becomes the tool error text.
+6. **Everything else** by `sandbox.mode`: `auto` refuses danger rules
+   (`sudo`, `systemctl start|stop`, package managers, mounts, writes under
+   `/etc`, `/boot`, `/usr`, reboot) and asks one short LLM call about the rest;
+   `strict` and `full` ask the user.
+
+`exit_plan_mode` itself is approved in the gate: the UI shows the plan and the
+user's choice sets the next mode (or returns the feedback as an error). Mode
+changes reach the model as a one-line `[permission mode: …]` note in front of
+the next user message, so the system prompt stays cache-stable.
 
 A refusal is a *failed tool result* with the concrete reason, which is what lets
 the model explain itself instead of retrying the same call.

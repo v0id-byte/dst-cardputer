@@ -147,7 +147,7 @@ and are documented in [`docs/UX-LIVE.md`](docs/UX-LIVE.md).
 
 ### Tools
 
-The model sees 34 tools in normal mode (list yours with `dst --tools`);
+The model sees 36 tools in normal mode (list yours with `dst --tools`);
 creator mode adds the execution and skill-writing tools at the bottom of the
 table:
 
@@ -155,7 +155,7 @@ table:
 | --- | --- |
 | shell & files | `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` |
 | web + vision | `search`, `fetch`, `ocr`, `read_image` |
-| orchestration | `artifact`, `speak`, `rename`, `todo_read`, `todo_write`, `skill`, `state_report` |
+| orchestration | `artifact`, `speak`, `rename`, `todo_read`, `todo_write`, `skill`, `state_report`, `exit_plan_mode` |
 | background | `job_start`, `job_output`, `job_wait`, `job_kill`, `job_list`, `watcher_start`, `watcher_list`, `watcher_stop` |
 | goals | `get_goal`, `create_goal`, `update_goal` |
 | memory | `memory_write`, `memory_read`, `memory_search` |
@@ -207,19 +207,70 @@ endpoint or model rejects images with a 400, dst shows the reason and points at
 
 ### Permissions and sandbox
 
-Every tool call passes a gate with three modes (`sandbox.mode`; switched in
-`/config`, chosen once during onboarding):
+Permissions work like Claude Code's. **`Shift+Tab`** cycles the permission
+mode and a compact badge left of the status line shows it:
 
-- **`auto`** (default) — known-safe reads and workspace writes pass; system
-  changes (`sudo`, `systemctl start/stop`, package managers, mounts, writes
-  under `/etc`, `/boot`, `/usr`, reboot) are refused outright; anything else
-  gets one short LLM call to judge it.
-- **`strict`** — a full-screen allow/reject dialog for every non-safe call.
-- **`full`** — everything runs.
+| mode | badge | behaviour |
+| --- | --- | --- |
+| `default` | (none) | read-only calls run; file edits and other calls ask first |
+| `acceptEdits` | `▸▸ edits` | workspace file edits run without asking (a `+N -M path` card follows each write) |
+| `plan` | `∥ plan` | read-only research only; the model ends with `exit_plan_mode` |
+| `bypass` | `!! bypass` | everything runs (only reachable with `sandbox.mode: full`) |
+
+The approval prompt is inline and answers with a number (or arrows + Enter):
+`1 Yes` · `2 Yes, don't ask again for bash(git push:*)` (a session rule; for
+file edits it switches to acceptEdits) · `3 No, and tell dst what to do` —
+the text you type there goes back to the model as the tool result. `Esc`
+rejects. File writes show a coloured unified diff (`PgUp`/`PgDn` scroll).
+
+**Plan mode.** The model may only read; when ready it calls
+`exit_plan_mode` with its plan, which opens full-screen: `1` approve and
+auto-accept edits, `2` approve and ask for each edit, `3` keep planning (type
+feedback). Approving switches the mode and the same turn continues.
+
+**Rules.** `~/.dst/settings.json` (and a read-only `./.dst/settings.json` per
+project) holds `allow`/`ask`/`deny` rules; deny wins, then ask, then allow:
+
+```json
+{
+  "permissions": {
+    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/soren/proj/**)"],
+    "ask":   ["bash(git push:*)"],
+    "deny":  ["fetch(domain:example.com)", "bash(rm -rf:*)"],
+    "defaultMode": "acceptEdits"
+  }
+}
+```
+
+`/permissions` shows the mode and every rule, adds rules, saves "don't ask
+again" session rules to the file and removes rules.
+
+**`sandbox.mode`** (switched in `/config`, chosen during onboarding) picks the
+starting mode and what happens to calls no rule decides:
+
+- **`auto`** (default) — starts in `acceptEdits`; system changes (`sudo`,
+  `systemctl start/stop`, package managers, mounts, writes under `/etc`,
+  `/boot`, `/usr`, reboot) are refused outright; anything else unknown gets
+  one short LLM call to judge it.
+- **`strict`** — starts in `default`; every unknown call asks you.
+- **`full`** — starts in `bypass`; everything runs.
 
 A refusal becomes a failed tool result with the concrete reason, so the model
 can explain instead of retrying. HTTPS is enforced: non-TLS endpoints are
 refused.
+
+### Prompt shortcuts
+
+- **`!cmd`** runs `cmd` in the shell right away (prompt turns into `$`,
+  `Esc` stops it). The output lands in the transcript and in the context of
+  your next message.
+- **`@path`** attaches a file (bounded to 24 KB / 600 lines) or a directory
+  listing to the message. Typing `@` opens a path completion list: `Up`/`Down`
+  pick, `Enter` or `Right` inserts, `Esc` closes (Tab stays push-to-talk).
+- **`#note`** appends `- note` to `~/.dst/AGENTS.md` (when the workspace has
+  an `AGENTS.md`, a two-choice prompt picks project or user memory).
+- **`/init`** asks the model to write or refresh `AGENTS.md` for the
+  workspace; **`/memory`** lists the memory files and opens one.
 
 ### Goals, context and memory
 
@@ -480,6 +531,9 @@ Commands run locally and are never sent to the model.
 | `/rewind` | pick one of your earlier messages: the transcript rewinds to before it and the message is put back in the prompt |
 | `/btw <question>` | ask a one-off, read-only subagent a side question; its answer opens as a panel and the conversation is untouched |
 | `/rename <title>` | name the current session |
+| `/permissions` | permission mode and allow/ask/deny rules; save or remove rules in `~/.dst/settings.json` |
+| `/init` | have the model inspect the workspace and write or refresh `AGENTS.md` |
+| `/memory` | list the `AGENTS.md` memory files and view one |
 | `/update [nightly\|stable]` | check the update channel, switch it, and install a newer build (asks first) |
 | `/clear` | start a new conversation: reset the history, context ring and session, restart the splash |
 | `/new` | same as `/clear` (an explicit "new conversation") |
@@ -498,6 +552,9 @@ sticky `fn` modifier and press `fn`+`F`/`X`/`Z`/`C` for up/down/left/right, and
 | `Shift+Enter` | steer the running turn at its next step (does not cancel it) |
 | `Esc` | stop the whole turn at once (and any playing speech); typed text becomes the next message; long-press leaves an app |
 | `Tab` | hold to talk; during a turn it interrupts and starts recording immediately |
+| `Shift+Tab` | cycle the permission mode: default → acceptEdits → plan (→ bypass with `sandbox.mode: full`) |
+| `1`/`2`/`3` | answer an approval prompt (`Esc` = no); `y`/`n` also work |
+| `!` / `@` / `#` | shell command / attach a path (`Up`/`Down`, `Enter`/`Right` complete) / save a memory note |
 | `fn`+`F`/`X`/`Z`/`C` | arrow keys: up / down / left / right |
 | `Up`/`Down` | recall input history on an empty prompt (Down with running jobs opens the task manager); scroll the transcript otherwise |
 | `PgUp`/`PgDn` (`fn`+`L`/`M`) | page the transcript and list menus; `Home`/`End` jump to the ends |
@@ -557,6 +614,9 @@ values interactively; `/config path` prints the file location.
 | `src/tool.rs` | tool contracts and the execution pipeline |
 | `src/tools.rs` | built-in tool registry |
 | `src/sandbox.rs` | permission gate: safe rules, danger rules, LLM judge |
+| `src/perms.rs` | permission modes, allow/ask/deny rules, `settings.json`, plan mode |
+| `src/diff.rs` | line diff for edit approvals and `+N -M` cards |
+| `src/shortcuts.rs` | `!cmd`, `@path`, `#note` prompt shortcuts |
 | `src/api.rs` | streaming chat client over a `curl` subprocess |
 | `src/compact.rs` | automatic and manual context compaction |
 | `src/context.rs` | in-progress context injection (clock, repeat reminder) |
