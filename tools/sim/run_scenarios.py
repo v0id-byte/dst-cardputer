@@ -2153,6 +2153,38 @@ def check_voice_interrupt(screens, reqs, work):
 
 
 
+def _tool_texts(req):
+    return " ".join(str(m.get("content") or "") for m in (req.get("messages") or [])
+                    if m.get("role") == "tool")
+
+
+def check_voice_busy_talk(screens, reqs, work):
+    latched = screens.get("latched", "")
+    reply = screens.get("reply", "")
+    voice_log = read_file(os.path.join(work, "home", ".dst", "logs", "voice.log"))
+    agents = agent_requests(reqs)
+    return [
+        ("armed (interrupt)" in voice_log, "a short Tab hold during a turn interrupts it on release"),
+        ("REC" in latched and "Tab/Enter=stop" in latched, "the take keeps recording after release"),
+        (len(agents) == 2 and "slow-done" not in _tool_texts(agents[-1]),
+         "the running turn was stopped (tool did not finish)"),
+        ("Heard the voice interrupt." in reply, "tapping Tab sends the take"),
+    ]
+
+
+def check_voice_busy_lock(screens, reqs, work):
+    after = screens.get("afterhold", "")
+    voice_log = read_file(os.path.join(work, "home", ".dst", "logs", "voice.log"))
+    agents = agent_requests(reqs)
+    return [
+        ("screen lock, take dropped" in voice_log, "a 3 s Tab hold during a turn is the lock gesture"),
+        ("armed (interrupt)" not in voice_log, "the turn was not interrupted"),
+        ("REC" not in after, "no recording is left running"),
+        (len(agents) == 2 and "slow-done" in _tool_texts(agents[-1]),
+         "the tool finished and the turn carried on"),
+    ]
+
+
 def check_voice_interrupt_send(screens, reqs, work):
     busy = screens.get("busy", "")
     rec = screens.get("recording", "")
@@ -2858,6 +2890,8 @@ CHECKS = {
     "esc_hold": check_esc_hold,
     "voice_latch": check_voice_latch,
     "voice_lock_hold": check_voice_lock_hold,
+    "voice_busy_talk": check_voice_busy_talk,
+    "voice_busy_lock": check_voice_busy_lock,
     "steering": check_steering,
     "i18n_es": check_i18n_es,
     "job_manager": check_job_manager,

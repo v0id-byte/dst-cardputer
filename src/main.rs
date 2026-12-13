@@ -76,6 +76,12 @@ pub struct Scr {
     /// A recorder already opened by the busy screen when Tab interrupted the
     /// turn: the mic is live before the turn unwinds, so no words are lost.
     pending_rec: Option<crate::voice::Recorder>,
+    /// Latched talk during a busy turn: a Tab hold is only acted on once it
+    /// is released (talk) or runs long (screen lock), so the stream keeps
+    /// going until then. `(first, last, count)` of the Tab bytes seen.
+    busy_tab: Option<(std::time::Instant, std::time::Instant, u32)>,
+    /// Swallow the rest of a Tab hold that was judged a screen lock.
+    busy_tab_drain: Option<std::time::Instant>,
     /// Whether the prompt was empty when push-to-talk started. An empty prompt
     /// plus auto-send means hands-free send; with text in the prompt the take is
     /// inserted as dictation (append at the cursor, never overwrite, no send).
@@ -390,6 +396,8 @@ impl Scr {
             busy: false,
             voice_pending: false,
             pending_rec: None,
+            busy_tab: None,
+            busy_tab_drain: None,
             voice_start_empty: None,
             speech_ok: true,
             think_lines: Vec::new(),
@@ -4006,6 +4014,51 @@ impl<'a> TermUi<'a> {
     }
 }
 
+impl<'a> TermUi<'a> {
+    /// Latched mode, busy turn: settle a pending Tab hold. Released after a
+    /// real hold (>= 3 bytes) inside the window -> interrupt and talk; held
+    /// past the window -> screen-lock gesture, drop the take and keep the
+    /// turn; a single tap -> ignored.
+    fn settle_busy_tab(&mut self) -> Option<Action> {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.scr.busy_tab_drain {
+            if now.duration_since(t).as_millis() > 400 {
+                self.scr.busy_tab_drain = None;
+            }
+        }
+        let (first, last, n) = self.scr.busy_tab?;
+        let window = LATCH_MAX_HOLD_MS + 500;
+        if now.duration_since(first).as_millis() >= window {
+            self.scr.vlog("busy: tab held past the latch window - screen lock, take dropped");
+            self.scr.busy_tab = None;
+            self.scr.busy_tab_drain = Some(last);
+            if let Some(rec) = self.scr.pending_rec.take() {
+                rec.cancel();
+            }
+            self.scr.note = None;
+            self.scr.draw();
+            return None;
+        }
+        if now.duration_since(last).as_millis() < 400 {
+            return None; // still held
+        }
+        self.scr.busy_tab = None;
+        if n < 3 {
+            if let Some(rec) = self.scr.pending_rec.take() {
+                rec.cancel();
+            }
+            self.scr.note = None;
+            self.scr.draw();
+            return None; // a tap
+        }
+        crate::voice::request_stop();
+        self.scr.voice_pending = true;
+        self.interrupted = true;
+        Some(Action::Cancel)
+    }
+
+}
+
 impl<'a> harness::Ui for TermUi<'a> {
     fn run_app(
         &mut self,
@@ -4544,6 +4597,11 @@ impl<'a> harness::Ui for TermUi<'a> {
     }
 
     fn pump(&mut self) -> Action {
+        if self.scr.voice_latch {
+            if let Some(a) = self.settle_busy_tab() {
+                return a;
+            }
+        }
         if self.scr.artifact.is_some() {
             // Non-blocking drain so an open `/btw` or artifact panel never
             // stalls the background turn with 300ms blocking waits.
@@ -4562,6 +4620,34 @@ impl<'a> harness::Ui for TermUi<'a> {
                     self.scr.quit = true;
                     self.interrupted = true;
                     return Action::Cancel;
+                }
+                KeyEvent::Char(0x09) if self.scr.voice_latch => {
+                    // Latched talk: decide on release (see settle_busy_tab);
+                    // the stream keeps running meanwhile, with the mic already
+                    // capturing so the first words are not lost.
+                    let now = std::time::Instant::now();
+                    if let Some(t) = self.scr.busy_tab_drain.as_mut() {
+                        *t = now;
+                        continue;
+                    }
+                    match self.scr.busy_tab.as_mut() {
+                        Some((_, last, n)) => {
+                            *last = now;
+                            *n += 1;
+                        }
+                        None => {
+                            self.scr.busy_tab = Some((now, now, 1));
+                            self.scr.voice_start_empty = Some(self.scr.input.is_empty());
+                            if self.scr.pending_rec.is_none() {
+                                if let Ok(rec) = crate::voice::start_recording() {
+                                    self.scr.pending_rec = Some(rec);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(a) = self.settle_busy_tab() {
+                        return a;
+                    }
                 }
                 KeyEvent::Char(0x09) => {
                     // Voice interrupt: stop the turn (and any speech) right
