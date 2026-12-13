@@ -90,7 +90,7 @@ const EN: &[(&str, &str)] = &[
     ("hints", "{} | hold Tab to talk | /help"),
     ("unconfigured", "No API configured - type /login to set up"),
     ("busy", "Enter queues \u{b7} Shift+Enter steers \u{b7} Esc interrupts"),
-    ("idle_hint", "↑↓ hist · CtrlO out · S-Tab mode · /help"),
+    ("idle_hint", "fnL/M page · ↑↓ hist · S-Tab mode · /help"),
     ("help_hint", "\u{2191}\u{2193} select \u{b7} Enter run/complete \u{b7} Esc close"),
     ("tip1", "hold Tab to talk; the transcript sends itself"),
     ("tip2", "Esc interrupts; Shift+Enter steers"),
@@ -686,7 +686,7 @@ const ZH: &[(&str, &str)] = &[
     ("tip3", "CtrlO 完整输出；/rewind 回退"),
     ("tip_more", "更多: /help · /config · /resume"),
     // ZH completion pass
-    ("idle_hint", "↑↓ 历史 · CtrlO 输出 · S-Tab 模式 · /help"),
+    ("idle_hint", "fnL/M 翻页 · ↑↓ 历史 · S-Tab 模式 · /help"),
     ("help_hint", "↑↓ 选择 · Enter 执行/补齐 · Esc 关闭"),
     ("tool_log_title", "工具输出"),
     ("tool_log_hint", "↑↓ 选择 · Enter 打开 · s 保存 · Esc 关闭"),
@@ -1090,7 +1090,7 @@ const ES: &[(&str, &str)] = &[
     ("tip3", "CtrlO: salida completa; /rewind: deshacer"),
     ("tip_more", "más: /help · /config · /resume"),
     // ES completion pass
-    ("idle_hint", "↑↓ hist · CtrlO salida · S-Tab modo · /help"),
+    ("idle_hint", "fnL/M pág · ↑↓ hist · S-Tab modo · /help"),
     ("help_hint", "↑↓ elegir · Enter ejecutar/completar · Esc cerrar"),
     ("tool_log_title", "Salida de herramientas"),
     ("tool_log_hint", "↑↓ elegir · Enter abrir · s guardar · Esc cerrar"),
@@ -1550,7 +1550,7 @@ const JA: &[(&str, &str)] = &[
     ("tip3", "CtrlO 全出力、/rewind 巻き戻し"),
     ("tip_more", "詳細: /help · /config · /resume"),
     // JA completion pass
-    ("idle_hint", "↑↓ 履歴 · CtrlO 出力 · S-Tab モード · /help"),
+    ("idle_hint", "fnL/M ページ · ↑↓ 履歴 · S-Tab モード · /help"),
     ("help_hint", "↑↓ 選択 · Enter 実行/補完 · Esc 閉じる"),
     ("tool_log_title", "ツール出力"),
     ("tool_log_hint", "↑↓ 選択 · Enter 開く · s 保存 · Esc 閉じる"),
@@ -2010,7 +2010,7 @@ const DE: &[(&str, &str)] = &[
     ("tip3", "CtrlO volle Ausgabe; /rewind zurück"),
     ("tip_more", "mehr: /help · /config · /resume"),
     // DE completion pass
-    ("idle_hint", "↑↓ Verlauf · CtrlO Ausgabe · S-Tab Modus"),
+    ("idle_hint", "fnL/M Seite · ↑↓ Verlauf · S-Tab Modus"),
     ("help_hint", "↑↓ wählen · Enter ausf./ergänzen · Esc schließen"),
     ("tool_log_title", "Werkzeugausgabe"),
     ("tool_log_hint", "↑↓ · Enter öffnen · s sichern · Esc"),
@@ -2470,7 +2470,7 @@ const IT: &[(&str, &str)] = &[
     ("tip3", "CtrlO output completo; /rewind torna indietro"),
     ("tip_more", "altro: /help · /config · /resume"),
     // IT completion pass
-    ("idle_hint", "↑↓ cronologia · CtrlO output · S-Tab modo"),
+    ("idle_hint", "fnL/M pag · ↑↓ cronologia · S-Tab modo"),
     ("help_hint", "↑↓ scegli · Enter esegui/completa · Esc chiudi"),
     ("tool_log_title", "Output strumenti"),
     ("tool_log_hint", "↑↓ scegli · Enter apri · s salva · Esc chiudi"),
