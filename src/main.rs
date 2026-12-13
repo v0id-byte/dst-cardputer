@@ -8372,7 +8372,7 @@ start another one in a different terminal or tmux window"
     refresh_ctx_window(&mut scr, &cfg);
     // Startup self-update check (release builds only): background thread, the
     // TUI offers the result once it lands.
-    if config_rc.borrow().configured {
+    if config_rc.borrow().configured && !config_rc.borrow().update_disabled() {
         crate::update::spawn_check(crate::update::Channel::parse(
             &config_rc.borrow().update_channel,
         )

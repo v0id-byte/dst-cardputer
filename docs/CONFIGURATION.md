@@ -29,7 +29,7 @@ api:
   fallback_models: [deepseek-flash]
 
 update:
-  channel: nightly            # nightly (rolling main builds) | stable (vX.Y.Z releases)
+  channel: nightly            # nightly (rolling main builds) | stable (vX.Y.Z releases) | manual
 
 voice:
   tts_voice: stella           # stella | tide
@@ -127,7 +127,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 
 | key | default | meaning |
 | --- | --- | --- |
-| `update.channel` | `nightly` | `nightly` = rolling build replaced on every commit to `main` (SHA-256 compared against the running binary); `stable` = newest `vX.Y.Z` release (version compared). On startup dst checks the channel in the background and asks `[Y]es/[N]o` when a newer build exists; `/update` checks and installs on demand, `/update stable|nightly` switches the channel (saved here). Downloads are SHA-256 verified, the binary is replaced atomically in place and dst re-execs itself. |
+| `update.channel` | `nightly` | `nightly` = rolling build replaced on every commit to `main` (SHA-256 compared against the running binary); `stable` = newest `vX.Y.Z` release (version compared). On startup dst checks the channel in the background and asks `[Y]es/[N]o` when a newer build exists; `/update` checks and installs on demand, `/update stable|nightly` switches the channel (saved here). `manual` skips the startup check entirely (`/update` still works) — use it for a locally built fork, which the upstream channel would otherwise offer to "update" back to upstream. Downloads are SHA-256 verified, the binary is replaced atomically in place and dst re-execs itself. |
 
 ### Budgets
 

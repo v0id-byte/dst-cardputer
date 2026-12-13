@@ -660,6 +660,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// `update.channel: manual` turns off the startup self-update check (a
+    /// locally built fork would otherwise be offered the upstream release as
+    /// an "update"). `/update nightly|stable` still works on demand.
+    pub fn update_disabled(&self) -> bool {
+        self.update_channel.eq_ignore_ascii_case("manual")
+    }
+
     /// Tools and features that require the official endpoint.
     pub fn capabilities(&self) -> Capabilities {
         let official = is_official(&self.base);
@@ -759,7 +766,7 @@ impl Config {
         }
         if let Some(update) = doc.get("update") {
             if let Some(v) = update.get("channel").and_then(|v| v.as_str()) {
-                if crate::update::Channel::parse(v).is_some() {
+                if crate::update::Channel::parse(v).is_some() || v.trim().eq_ignore_ascii_case("manual") {
                     self.update_channel = v.trim().to_ascii_lowercase();
                 }
             }
@@ -896,9 +903,13 @@ impl Config {
         s.push_str("update:\n");
         s.push_str(&format!(
             "  channel: {}\n",
-            crate::update::Channel::parse(&self.update_channel)
-                .unwrap_or(crate::update::Channel::Nightly)
-                .as_str()
+            if self.update_disabled() {
+                "manual"
+            } else {
+                crate::update::Channel::parse(&self.update_channel)
+                    .unwrap_or(crate::update::Channel::Nightly)
+                    .as_str()
+            }
         ));
         s.push_str("voice:\n");
         s.push_str(&format!("  tts_voice: {}\n", yaml_quote(&self.tts_voice)));
@@ -1090,6 +1101,16 @@ mod tests {
         );
         let rows = doc.get("insert").unwrap().as_seq().unwrap();
         assert_eq!(rows[0].get("disabled").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn update_channel_manual_persists_and_disables_check() {
+        let mut c = Config::default();
+        assert!(!c.update_disabled());
+        c.update_channel = "manual".into();
+        assert!(c.update_disabled());
+        let doc = parse_yaml(&c.to_yaml());
+        assert_eq!(doc.get("update").unwrap().get("channel").unwrap().as_str(), Some("manual"));
     }
 
     #[test]
