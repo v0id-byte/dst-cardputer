@@ -1,0 +1,27 @@
+{
+ "steps": [
+  {"wait_for": {"text": "dst", "timeout_ms": 10000}},
+  {"key": "BackTab"},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "edits"},
+  {"send": "!echo bang-out"},
+  {"wait_stable": {"stable_ms": 300, "timeout_ms": 5000}, "snap": "bang_prompt"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "bang-out", "timeout_ms": 8000}},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "bang"},
+  {"send": "#always run tests"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "noted in", "timeout_ms": 8000}, "snap": "mem"},
+  {"send": "write the notes"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "Wrote notes.", "timeout_ms": 15000}},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "card"},
+  {"key": "BackTab"},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "plan_badge"},
+  {"send": "plan the rename"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "keep planning", "timeout_ms": 15000}, "snap": "plan"},
+  {"send": "1"},
+  {"wait_for": {"text": "Implementing now.", "timeout_ms": 15000}},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "approved"}
+ ]
+}

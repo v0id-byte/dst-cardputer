@@ -644,10 +644,11 @@ def check_sandbox_strict(screens, reqs, work):
     rejected = screens.get("rejected", "")
     joined = "\n".join(r.get("content") or "" for r in request_tool_results(reqs))
     checks = []
-    checks.append(("Permission required" in popup and "bash" in popup and "./deploy.sh" in popup,
-                   "strict mode shows the confirmation pop-up with tool and arguments"))
-    checks.append(("[y] allow" in popup and "[n] reject" in popup,
-                   "pop-up offers allow / reject"))
+    checks.append(("\u2500 bash" in popup and "./deploy.sh" in popup,
+                   "strict mode shows the inline approval prompt with tool and command"))
+    checks.append(("1. Yes" in popup and "bash(./deploy.sh:*)" in popup
+                   and "3. No, and tell dst what to do" in popup,
+                   "prompt offers Yes / don't ask again (with the rule) / No + feedback"))
     checks.append(("rejected by the user" in joined,
                    "rejecting the pop-up fails the tool call with a reason"))
     checks.append(("User rejected the deployment." in rejected,
@@ -1043,7 +1044,7 @@ def check_ux(screens, reqs, work):
     help_menu = screens.get("help_menu", "")
     paged = screens.get("paged", "")
     checks = []
-    checks.append(("PgUp" in after and "hist" in after,
+    checks.append((("PgUp" in after or "S-Tab" in after) and "hist" in after,
                    "idle status line shows the key hints"))
     checks.append(("> hello history" in history,
                    "Up on an empty prompt recalls the previous input"))
@@ -1075,6 +1076,49 @@ def check_ux2(screens, reqs, work):
     checks.append(("lines \u00b7 End" not in bottom,
                    "End returns to the bottom after paging up"))
     checks.append(("hist" in bottom, "idle hint returns after scrolling back"))
+    return checks
+
+
+def check_cc_ux_menus(screens, reqs, work):
+    texts = message_texts(reqs)
+    settings = read_file(os.path.join(work, "home", ".dst", "settings.json"))
+    checks = []
+    checks.append(('"bash(make:*)"' in settings and '"allow"' in settings,
+                   "/permissions saves an allow rule to ~/.dst/settings.json"))
+    checks.append(("allow bash(make:*)" in screens.get("perm_menu", ""),
+                   "/permissions lists the saved rule"))
+    checks.append(("README.md" in screens.get("complete", ""), "@ opens path completion"))
+    checks.append(("@README.md" in screens.get("completed", ""), "Enter inserts the completion"))
+    checks.append((any('<file path="README.md"' in t and "readme-marker" in t for t in texts),
+                   "@file contents are attached to the message"))
+    checks.append(("attached README.md" in screens.get("attached", ""),
+                   "attachment shows a one-line notice"))
+    checks.append(("~/.dst/AGENTS.md" in screens.get("memory", ""), "/memory lists the memory files"))
+    return checks
+
+
+def check_cc_ux(screens, reqs, work):
+    texts = message_texts(reqs)
+    results = [r.get("content") or "" for r in request_tool_results(reqs)]
+    mem = read_file(os.path.join(work, "home", ".dst", "AGENTS.md"))
+    notes = read_file(os.path.join(work, "notes.txt"))
+    checks = []
+    checks.append(("edits" in screens.get("edits", ""), "Shift+Tab shows the acceptEdits badge"))
+    checks.append(("$ !echo" in screens.get("bang_prompt", ""), "! switches the prompt glyph"))
+    checks.append(("bang-out" in screens.get("bang", ""), "!cmd output lands in the transcript"))
+    checks.append(("- always run tests" in mem, "#note is appended to ~/.dst/AGENTS.md"))
+    checks.append((any("<bash-input>echo bang-out</bash-input>" in t for t in texts),
+                   "!cmd output reaches the model with the next message"))
+    checks.append((any("[permission mode: acceptEdits" in t for t in texts),
+                   "mode change is announced to the model"))
+    checks.append((notes == "alpha\nbeta\n", "acceptEdits wrote the file without asking"))
+    checks.append(("+2 -0 notes.txt" in screens.get("card", ""), "edit card shows +N -M path"))
+    checks.append(("plan" in screens.get("plan_badge", ""), "second Shift+Tab enters plan mode"))
+    plan = screens.get("plan", "")
+    checks.append(("rename the helper" in plan and "keep planning" in plan,
+                   "exit_plan_mode shows the plan with its choices"))
+    checks.append((any("approved the plan" in r and "acceptEdits" in r for r in results),
+                   "approving the plan returns to the model in acceptEdits"))
     return checks
 
 
@@ -1134,10 +1178,9 @@ def check_watcher_flood(screens, reqs, work):
 def check_sandbox_es(screens, reqs, work):
     popup = screens.get("popup", "")
     checks = []
-    checks.append(("Permiso requerido" in popup, "approval title is translated"))
-    checks.append(("herramienta:" in popup and "motivo:" in popup,
-                   "approval labels are translated"))
-    checks.append(("[y] permitir" in popup, "approval keys are translated"))
+    checks.append(("1. S\u00ed" in popup, "approval choices are translated"))
+    checks.append(("motivo:" in popup, "approval labels are translated"))
+    checks.append(("decirle a dst" in popup, "feedback choice is translated"))
     checks.append(("/tmp/dst-es.txt" in popup, "approval detail still shows the path"))
     return checks
 
@@ -2666,6 +2709,8 @@ CHECKS = {
     "history_persist": check_history_persist,
     "watcher_flood": check_watcher_flood,
     "sandbox_diff": check_sandbox_diff,
+    "cc_ux": check_cc_ux,
+    "cc_ux_menus": check_cc_ux_menus,
     "tips": check_tips,
     "ux": check_ux,
     "progress": check_progress,

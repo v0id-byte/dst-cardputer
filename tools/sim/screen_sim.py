@@ -116,6 +116,7 @@ KEYMAP = {
     "Esc": b"\x1b",
     "Escape": b"\x1b",
     "Tab": b"\t",
+    "BackTab": b"\x1b[Z",
     "Space": b" ",
     "Backspace": b"\x7f",
     "Delete": b"\x1b[3~",
