@@ -176,6 +176,24 @@ pub trait Ui {
     }
     /// Strict-mode permission pop-up. Returning false rejects the call.
     fn confirm(&mut self, request: &crate::sandbox::Approval) -> bool;
+    /// Claude-Code-style approval prompt (Yes / Yes, don't ask again / No +
+    /// feedback). Front ends without one fall back to `confirm`.
+    fn approve(&mut self, request: &crate::sandbox::Approval) -> crate::sandbox::Verdict {
+        if self.confirm(request) {
+            crate::sandbox::Verdict::Yes
+        } else {
+            crate::sandbox::Verdict::No(String::new())
+        }
+    }
+    /// The live permission mode (Shift+Tab). `None` = not an interactive
+    /// session: the mode follows `sandbox.mode` and plan mode never applies.
+    fn perm_mode(&self) -> Option<crate::perms::PermMode> {
+        None
+    }
+    /// Show a plan from `exit_plan_mode` and ask whether to start.
+    fn review_plan(&mut self, _plan: &str) -> crate::perms::PlanVerdict {
+        crate::perms::PlanVerdict::Unavailable
+    }
     /// A message typed while busy that should be injected at the next step
     /// boundary (DSH `steer`), not interrupt the turn.
     fn steer(&mut self) -> Option<String> {
@@ -252,16 +270,52 @@ impl<'a> tool::ToolHost for UiHost<'a> {
         self.ui.on(Ev::ToolTick { name: name.to_string(), secs });
     }
     fn allow(&mut self, name: &str, args: &J) -> Result<(), String> {
+        use crate::perms::{PermMode, PlanVerdict};
+        let mode = self
+            .ui
+            .perm_mode()
+            .unwrap_or_else(|| crate::perms::initial_mode(self.sandbox.mode.as_str()));
+        if name == "exit_plan_mode" {
+            // The plan review is the gate: approving switches the mode before
+            // the tool body reports it back to the model.
+            if mode != PermMode::Plan {
+                return Ok(());
+            }
+            let plan = crate::tool::str_arg(args, "plan").unwrap_or_default();
+            return match self.ui.review_plan(&plan) {
+                PlanVerdict::ApproveAuto => {
+                    crate::perms::set_mode(PermMode::AcceptEdits);
+                    Ok(())
+                }
+                PlanVerdict::ApproveAsk => {
+                    crate::perms::set_mode(PermMode::Default);
+                    Ok(())
+                }
+                PlanVerdict::Keep(feedback) if feedback.trim().is_empty() => Err(
+                    "the user wants to keep planning. Plan mode stays on: ask what to change \
+(ask_user) or refine the plan, then call exit_plan_mode again."
+                        .to_string(),
+                ),
+                PlanVerdict::Keep(feedback) => Err(format!(
+                    "the user wants to keep planning and said: \"{}\". Plan mode stays on: \
+revise the plan with this feedback, then call exit_plan_mode again.",
+                    feedback.trim()
+                )),
+                PlanVerdict::Unavailable => {
+                    Err("plan review needs the interactive screen".to_string())
+                }
+            };
+        }
         struct UiConfirmer<'a> {
             ui: &'a mut dyn Ui,
         }
         impl crate::sandbox::Confirmer for UiConfirmer<'_> {
-            fn confirm(&mut self, request: &crate::sandbox::Approval) -> bool {
-                self.ui.confirm(request)
+            fn confirm(&mut self, request: &crate::sandbox::Approval) -> crate::sandbox::Verdict {
+                self.ui.approve(request)
             }
         }
         let mut confirmer = UiConfirmer { ui: &mut *self.ui };
-        crate::sandbox::authorize(name, args, &self.sandbox, &self.api, &mut confirmer)
+        crate::sandbox::authorize_in(mode, name, args, &self.sandbox, &self.api, &mut confirmer)
     }
 }
 

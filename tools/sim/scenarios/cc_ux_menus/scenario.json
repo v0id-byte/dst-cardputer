@@ -1,0 +1,26 @@
+{
+ "phases": [{"cwd": "home", "steps": [
+  {"wait_for": {"text": "dst", "timeout_ms": 10000}},
+  {"send": "/permissions"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "Add allow rule", "timeout_ms": 5000}},
+  {"key": "Down"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "Rule", "timeout_ms": 5000}, "snap": "rule_prompt"},
+  {"send": "bash(make:*)"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "bash(make:*)", "timeout_ms": 5000}, "snap": "perm_menu"},
+  {"key": "Esc"},
+  {"wait_stable": {"stable_ms": 300, "timeout_ms": 5000}},
+  {"send": "read @REA"},
+  {"wait_stable": {"stable_ms": 400, "timeout_ms": 5000}, "snap": "complete"},
+  {"key": "Enter"},
+  {"wait_stable": {"stable_ms": 300, "timeout_ms": 5000}, "snap": "completed"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "Got the file.", "timeout_ms": 15000}, "snap": "attached"},
+  {"send": "/memory"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "AGENTS.md", "timeout_ms": 5000}, "snap": "memory"},
+  {"key": "Esc"}
+ ]}]
+}

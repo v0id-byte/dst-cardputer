@@ -1,0 +1,24 @@
+{
+ "responses": [
+  {
+   "reasoning": "write",
+   "content": "",
+   "tool_calls": [
+    {"id": "w1", "name": "write_file",
+     "arguments": {"path": "notes.txt", "content": "alpha\nbeta\n"}}
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {"reasoning": "done", "content": "Wrote notes.", "finish_reason": "stop"},
+  {
+   "reasoning": "plan",
+   "content": "",
+   "tool_calls": [
+    {"id": "p1", "name": "exit_plan_mode",
+     "arguments": {"plan": "# Plan\n\n- rename the helper\n- add a test"}}
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {"reasoning": "go", "content": "Implementing now.", "finish_reason": "stop"}
+ ]
+}

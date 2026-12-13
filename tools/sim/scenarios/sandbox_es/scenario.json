@@ -14,7 +14,7 @@
   },
   {
    "wait_for": {
-    "text": "Permiso requerido",
+    "text": "decirle a dst",
     "timeout_ms": 15000
    },
    "snap": "popup"

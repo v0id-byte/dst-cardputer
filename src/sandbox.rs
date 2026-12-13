@@ -2,8 +2,15 @@
 //!
 //! `auto` (default): known-safe operations run directly, system-configuration
 //! changes are refused, and everything uncertain is decided by a short LLM
-//! call. `strict`: every non-safe operation waits for a human pop-up
-//! (allow/reject). `full`: everything runs.
+//! call. `strict`: every non-safe operation asks the user (1 Yes / 2 don't
+//! ask again / 3 No + feedback). `full`: everything runs.
+//!
+//! On top of this sit the Claude Code-style permission modes and the
+//! allow/ask/deny rules of `settings.json` (`crate::perms`): `authorize_in`
+//! checks deny rules, plan mode, bypass, allow rules and the safe list, ask
+//! rules, then falls back to the `sandbox.mode` behaviour above. `sandbox.mode`
+//! picks the starting permission mode (full → bypass, auto → acceptEdits,
+//! strict → default).
 //!
 //! Classification is a curated rule set rather than a real syscall sandbox:
 //! this device has no namespaces/seccomp and no libc crate. The rules cover:
@@ -78,20 +85,43 @@ impl Settings {
     }
 }
 
-/// What the strict-mode pop-up shows.
+/// What the approval prompt shows.
 pub struct Approval {
     pub tool: String,
     pub args: String,
     pub reason: String,
+    /// Rule that "Yes, don't ask again" adds for the session (None: option
+    /// hidden).
+    pub rule: Option<String>,
+    /// "Don't ask again" means "accept every edit this session" (switch to
+    /// acceptEdits) instead of adding a rule.
+    pub edits: bool,
+    /// What a file write would change.
+    pub diff: Option<crate::diff::Preview>,
+}
+
+/// The user's answer to an approval prompt (Claude Code's three choices).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// 1. Yes
+    Yes,
+    /// 2. Yes, and don't ask again (session rule / acceptEdits)
+    Always,
+    /// 3. No; the text (may be empty) is returned to the model.
+    No(String),
 }
 
 pub trait Confirmer {
-    fn confirm(&mut self, request: &Approval) -> bool;
+    fn confirm(&mut self, request: &Approval) -> Verdict;
 }
 
 impl<F: FnMut(&Approval) -> bool> Confirmer for F {
-    fn confirm(&mut self, request: &Approval) -> bool {
-        self(request)
+    fn confirm(&mut self, request: &Approval) -> Verdict {
+        if self(request) {
+            Verdict::Yes
+        } else {
+            Verdict::No(String::new())
+        }
     }
 }
 
@@ -187,7 +217,7 @@ fn regex_hit(patterns: &[&str], text: &str) -> bool {
 }
 
 /// Split a shell command into pipeline segments (enough for classification).
-fn segments(cmd: &str) -> Vec<String> {
+pub(crate) fn segments(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let bytes: Vec<char> = cmd.chars().collect();
@@ -327,7 +357,7 @@ pub fn classify(name: &str, args: &J) -> Class {
         | "memory_read" | "memory_search" | "todo_read" | "todo_write"
         | "artifact" | "state_report" | "rename" | "get_goal" | "create_goal" | "update_goal"
         | "job_list" | "job_output" | "job_wait" | "job_kill"
-        | "watcher_list" | "watcher_stop" => Class::Safe,
+        | "watcher_list" | "watcher_stop" | "exit_plan_mode" => Class::Safe,
         // Creator mode: skill_save/skill_file can only write inside the skill
         // library (the tools validate every path), and app_run/app_test execute
         // a package the user explicitly asked dst to build. Registered only in
@@ -367,7 +397,7 @@ fn cwd() -> std::path::PathBuf {
 
 /// Lexically normalise a path and decide whether it stays inside the current
 /// workspace (default working directory).
-fn workspace_path(path: &str) -> bool {
+pub(crate) fn workspace_path(path: &str) -> bool {
     use std::path::{Component, Path, PathBuf};
     if path.trim().is_empty() {
         return false;
@@ -458,31 +488,57 @@ enum JudgeVerdict {
     Error(String),
 }
 
+/// Show the approval prompt and apply the answer. "Don't ask again" adds a
+/// session allow rule, or (for a workspace edit) switches to acceptEdits.
 fn ask_user(
     name: &str,
+    args: &J,
     pretty: String,
     reason: String,
     confirmer: &mut dyn Confirmer,
 ) -> Result<(), String> {
+    let edit_in_ws = crate::perms::is_edit_tool(name)
+        && workspace_path(&crate::tool::str_arg(args, "path").unwrap_or_default());
     let req = Approval {
         tool: name.to_string(),
         args: pretty,
         reason,
+        rule: crate::perms::suggest_rule(name, args),
+        edits: edit_in_ws,
+        diff: if crate::perms::is_edit_tool(name) {
+            crate::diff::for_call(name, args)
+        } else {
+            None
+        },
     };
-    if confirmer.confirm(&req) {
-        Ok(())
-    } else {
-        Err("rejected by the user".to_string())
+    match confirmer.confirm(&req) {
+        Verdict::Yes => Ok(()),
+        Verdict::Always => {
+            if req.edits {
+                crate::perms::set_mode(crate::perms::PermMode::AcceptEdits);
+            } else if let Some(rule) = &req.rule {
+                crate::perms::add_session(crate::perms::Kind::Allow, rule);
+            }
+            Ok(())
+        }
+        Verdict::No(feedback) => {
+            let feedback = feedback.trim();
+            if feedback.is_empty() {
+                Err("rejected by the user".to_string())
+            } else {
+                Err(format!(
+                    "rejected by the user, who said: \"{feedback}\". Do what the user asked \
+instead of retrying this call."
+                ))
+            }
+        }
     }
 }
 
-/// Authorise one call. `Err(reason)` becomes a failed tool result.
-///
-/// In `auto` mode, disallowed calls are first reported back to the model with
-/// the concrete block reason. If the model decides the operation is genuinely
-/// necessary (and no safer alternative exists), it retries the exact call with
-/// `request_user_approval: true` and `approval_reason`, which skips re-running
-/// the auto-judge and asks the user directly via the confirmation pop-up.
+/// Authorise one call with the permission mode `sandbox.mode` implies
+/// (`full` → bypass, `auto` → acceptEdits, `strict` → default). The harness
+/// uses `authorize_in` with the live mode; this is the fixed-mode shorthand.
+#[cfg(test)]
 pub fn authorize(
     name: &str,
     args: &J,
@@ -490,23 +546,77 @@ pub fn authorize(
     api_cfg: &Cfg,
     confirmer: &mut dyn Confirmer,
 ) -> Result<(), String> {
-    let class = classify(name, args);
-    if class == Class::Safe || settings.mode == Mode::Full {
+    let mode = crate::perms::initial_mode(settings.mode.as_str());
+    authorize_in(mode, name, args, settings, api_cfg, confirmer)
+}
+
+/// Authorise one call. `Err(reason)` becomes a failed tool result.
+///
+/// Order: deny rules → plan mode → bypass → ask rules → allow rules →
+/// known-safe calls (file edits only in acceptEdits) → the `sandbox.mode`
+/// fallback: `auto` blocks system changes and lets a short LLM call judge the
+/// rest, `strict`/`full` ask the user.
+///
+/// In `auto` mode, disallowed calls are first reported back to the model with
+/// the concrete block reason. If the model decides the operation is genuinely
+/// necessary (and no safer alternative exists), it retries the exact call with
+/// `request_user_approval: true` and `approval_reason`, which skips re-running
+/// the auto-judge and asks the user directly via the confirmation pop-up.
+pub fn authorize_in(
+    mode: crate::perms::PermMode,
+    name: &str,
+    args: &J,
+    settings: &Settings,
+    api_cfg: &Cfg,
+    confirmer: &mut dyn Confirmer,
+) -> Result<(), String> {
+    use crate::perms::{Kind, PermMode};
+    let rule = crate::perms::evaluate(name, args);
+    if let Some((Kind::Deny, r)) = &rule {
+        return Err(format!(
+            "denied by the permission rule {r} (settings.json). Do not retry; tell the user \
+what you wanted to do or find another way."
+        ));
+    }
+    if mode == PermMode::Plan && !crate::perms::plan_allows(name, args) {
+        return Err(crate::perms::PLAN_REFUSAL.to_string());
+    }
+    if mode == PermMode::Bypass {
         return Ok(());
+    }
+    let class = classify(name, args);
+    let ask_rule = matches!(&rule, Some((Kind::Ask, _)));
+    let edit_needs_ok = crate::perms::is_edit_tool(name) && mode == PermMode::Default;
+    if !ask_rule {
+        if matches!(&rule, Some((Kind::Allow, _))) {
+            return Ok(());
+        }
+        if class == Class::Safe && !edit_needs_ok {
+            return Ok(());
+        }
     }
     let pretty = human_detail(name, args);
     let escalated = requested_user_approval(args);
-    let default_reason = if class == Class::Danger {
-        crate::i18n::t("sandbox_reason_danger")
+    let default_reason = if let Some((Kind::Ask, r)) = &rule {
+        crate::i18n::tf("perm_reason_ask_rule", &[r])
+    } else if class == Class::Safe {
+        crate::i18n::t("perm_reason_edit").to_string()
+    } else if class == Class::Danger {
+        crate::i18n::t("sandbox_reason_danger").to_string()
     } else {
-        crate::i18n::t("sandbox_reason_unsafe")
+        crate::i18n::t("sandbox_reason_unsafe").to_string()
     };
+    // An ask rule or a workspace edit in default mode is the user's own
+    // choice to be asked: never route it through the judge.
+    if ask_rule || class == Class::Safe {
+        let reason = approval_reason(args).unwrap_or(default_reason);
+        return ask_user(name, args, pretty, reason, confirmer);
+    }
     match settings.mode {
-        Mode::Full => Ok(()),
         Mode::Auto => {
             if escalated {
-                let reason = approval_reason(args).unwrap_or_else(|| default_reason.to_string());
-                return ask_user(name, pretty, reason, confirmer);
+                let reason = approval_reason(args).unwrap_or(default_reason);
+                return ask_user(name, args, pretty, reason, confirmer);
             }
             if class == Class::Danger {
                 return Err(format!(
@@ -531,9 +641,9 @@ and approval_reason explaining why to ask the user."
                 )),
             }
         }
-        Mode::Strict => {
-            let reason = approval_reason(args).unwrap_or_else(|| default_reason.to_string());
-            ask_user(name, pretty, reason, confirmer)
+        Mode::Strict | Mode::Full => {
+            let reason = approval_reason(args).unwrap_or(default_reason);
+            ask_user(name, args, pretty, reason, confirmer)
         }
     }
 }
@@ -706,4 +816,92 @@ mod tests {
         assert!(clean.get("request_user_approval").is_none());
         assert!(clean.get("approval_reason").is_none());
     }
+
+    fn cfg() -> Cfg {
+        Cfg {
+            base: "http://127.0.0.1:1/v1".into(),
+            key: String::new(),
+            token: String::new(),
+            model: "test".into(),
+            max_tokens: 64,
+            effort: "auto".into(),
+            voice_base: String::new(),
+            voice_key: String::new(),
+            asr_model: String::new(),
+        }
+    }
+
+    #[test]
+    fn permission_modes_gate_edits_and_plan() {
+        use crate::perms::PermMode;
+        let settings = Settings::default();
+        let edit = J::o(vec![
+            ("path", J::s("cc-ux-mode-test.txt")),
+            ("content", J::s("x")),
+        ]);
+        // acceptEdits: workspace writes pass silently.
+        let mut asked = false;
+        let ok = authorize_in(PermMode::AcceptEdits, "write_file", &edit, &settings, &cfg(),
+            &mut |_: &Approval| { asked = true; false });
+        assert!(ok.is_ok() && !asked);
+        // default: the same write asks, with a diff and the edits shortcut.
+        let mut seen_diff = false;
+        let mut edits_opt = false;
+        let res = authorize_in(PermMode::Default, "write_file", &edit, &settings, &cfg(),
+            &mut |a: &Approval| { seen_diff = a.diff.is_some(); edits_opt = a.edits; true });
+        assert!(res.is_ok() && seen_diff && edits_opt);
+        // Read-only calls never prompt, in any mode.
+        let read = J::o(vec![("path", J::s("Cargo.toml"))]);
+        for m in [PermMode::Default, PermMode::Plan] {
+            assert!(authorize_in(m, "read_file", &read, &settings, &cfg(),
+                &mut |_: &Approval| panic!("read must not prompt")).is_ok());
+        }
+        assert!(authorize_in(PermMode::Default, "bash", &args("git status"), &settings, &cfg(),
+            &mut |_: &Approval| panic!("safe bash must not prompt")).is_ok());
+        // plan: writes and commands are refused without a prompt.
+        let err = authorize_in(PermMode::Plan, "write_file", &edit, &settings, &cfg(),
+            &mut |_: &Approval| panic!("plan must not prompt")).unwrap_err();
+        assert!(err.contains("plan mode"), "{err}");
+        // bypass: everything runs.
+        assert!(authorize_in(PermMode::Bypass, "bash", &args("reboot"), &settings, &cfg(),
+            &mut |_: &Approval| panic!("bypass must not prompt")).is_ok());
+    }
+
+    #[test]
+    fn rules_decide_before_the_judge_and_feedback_reaches_the_model() {
+        use crate::perms::{Kind, PermMode};
+        let strict = Settings { mode: Mode::Strict, ..Settings::default() };
+        crate::perms::add_session(Kind::Allow, "bash(cc-ux-allowed:*)");
+        crate::perms::add_session(Kind::Deny, "bash(cc-ux-denied:*)");
+        assert!(authorize_in(PermMode::Default, "bash", &args("cc-ux-allowed --x"), &strict, &cfg(),
+            &mut |_: &Approval| panic!("allow rule must not prompt")).is_ok());
+        let denied = authorize_in(PermMode::Bypass, "bash", &args("cc-ux-denied"), &strict, &cfg(),
+            &mut |_: &Approval| true).unwrap_err();
+        assert!(denied.contains("permission rule"), "{denied}");
+        // Option 3 with text: the words become the tool error.
+        struct Say;
+        impl Confirmer for Say {
+            fn confirm(&mut self, _r: &Approval) -> Verdict {
+                Verdict::No("use make test instead".into())
+            }
+        }
+        let err = authorize_in(PermMode::Default, "bash", &args("./cc-ux-unknown.sh"), &strict,
+            &cfg(), &mut Say).unwrap_err();
+        assert!(err.contains("use make test instead"), "{err}");
+        // Option 2 adds the suggested session rule: the next call passes.
+        struct Always(Option<String>);
+        impl Confirmer for Always {
+            fn confirm(&mut self, r: &Approval) -> Verdict {
+                self.0 = r.rule.clone();
+                Verdict::Always
+            }
+        }
+        let mut a = Always(None);
+        assert!(authorize_in(PermMode::Default, "bash", &args("./cc-ux-tool.sh run"), &strict,
+            &cfg(), &mut a).is_ok());
+        assert_eq!(a.0.as_deref(), Some("bash(./cc-ux-tool.sh run:*)"));
+        assert!(authorize_in(PermMode::Default, "bash", &args("./cc-ux-tool.sh run --v"), &strict,
+            &cfg(), &mut |_: &Approval| panic!("session rule must apply")).is_ok());
+    }
+
 }

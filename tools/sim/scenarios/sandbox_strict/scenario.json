@@ -14,7 +14,7 @@
   },
   {
    "wait_for": {
-    "text": "Permission required",
+    "text": "tell dst what to do",
     "timeout_ms": 20000
    },
    "snap": "popup"

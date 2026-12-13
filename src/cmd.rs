@@ -144,6 +144,24 @@ pub const COMMANDS: &[Command] = &[
         input_hint: Some("[run <name>]"),
     },
     Command {
+        name: "init",
+        category: "cat_tools",
+        description: "inspect this workspace and write or refresh its AGENTS.md",
+        input_hint: None,
+    },
+    Command {
+        name: "memory",
+        category: "cat_info",
+        description: "list the AGENTS.md memory files and view one",
+        input_hint: None,
+    },
+    Command {
+        name: "permissions",
+        category: "cat_setup",
+        description: "permission mode and allow/ask/deny rules (settings.json)",
+        input_hint: None,
+    },
+    Command {
         name: "clear",
         category: "cat_session",
         description: "clear the transcript",
