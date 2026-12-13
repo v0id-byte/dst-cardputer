@@ -457,6 +457,26 @@ fn is_transient(message: &str) -> bool {
         || m.contains("network")
         || m.contains("stream closed")
         || m.contains("no data from api")
+        // Cross-border paths through Cloudflare-fronted providers: origin
+        // errors, overload and dropped connections are worth another try.
+        || m.contains("500")
+        || m.contains("520")
+        || m.contains("521")
+        || m.contains("522")
+        || m.contains("523")
+        || m.contains("524")
+        || m.contains("529")
+        || m.contains("overloaded")
+        || m.contains("reset")
+        || m.contains("unexpected eof")
+}
+
+/// Exponential backoff between retries: 1 s, 2 s, 4 s, then 8 s. A flaky
+/// cross-border link needs a few seconds to recover; 250 ms steps burned
+/// every retry inside the same outage.
+fn retry_backoff(attempt: u32) -> std::time::Duration {
+    let ms = 1000u64 << attempt.saturating_sub(1).min(3);
+    std::time::Duration::from_millis(ms)
 }
 
 fn is_context_overflow(message: &str) -> bool {
@@ -818,7 +838,7 @@ pub fn run_turn(
                             &active.model,
                         ],
                     )));
-                    std::thread::sleep(std::time::Duration::from_millis(250 * attempt as u64));
+                    std::thread::sleep(retry_backoff(attempt));
                 }
                 Err((partial, was_cancelled)) => break Err((partial, was_cancelled)),
             }
@@ -1003,6 +1023,21 @@ pub fn run_turn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_backoff_is_exponential_and_capped() {
+        let ms: Vec<u128> = (1..=6).map(|a| super::retry_backoff(a).as_millis()).collect();
+        assert_eq!(ms, vec![1000, 2000, 4000, 8000, 8000, 8000]);
+    }
+
+    #[test]
+    fn cloudflare_and_reset_errors_are_transient() {
+        assert!(super::is_transient("HTTP 524: a timeout occurred"));
+        assert!(super::is_transient("HTTP 520 origin error"));
+        assert!(super::is_transient("connection reset by peer"));
+        assert!(super::is_transient("provider overloaded (529)"));
+        assert!(!super::is_transient("HTTP 401 invalid api key"));
+    }
+
     use super::*;
     fn image_fixture() -> crate::vision::Attachment {
         crate::vision::Attachment {

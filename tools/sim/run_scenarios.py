@@ -811,6 +811,15 @@ def check_voice_latch(screens, reqs, work):
     ]
 
 
+def check_voice_lock_hold(screens, reqs, work):
+    after = screens.get("after", "")
+    return [
+        ("REC" not in after and "transcribing" not in after,
+         "a 3 s Tab hold (launcher screen lock) drops the take"),
+        (len(reqs) == 0, "nothing is sent to the model"),
+    ]
+
+
 def check_rewind(screens, reqs, work):
     menu = screens.get("menu", "")
     restored = screens.get("restored", "")
@@ -2757,6 +2766,7 @@ CHECKS = {
     "rewind": check_rewind,
     "esc_hold": check_esc_hold,
     "voice_latch": check_voice_latch,
+    "voice_lock_hold": check_voice_lock_hold,
     "steering": check_steering,
     "i18n_es": check_i18n_es,
     "job_manager": check_job_manager,

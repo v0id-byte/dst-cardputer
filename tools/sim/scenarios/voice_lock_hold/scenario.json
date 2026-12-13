@@ -1,0 +1,93 @@
+{
+ "env": {
+  "DST_MOCK_SPEECH": "1",
+  "DST_MOCK_ASR_TEXT": "hello from voice"
+ },
+ "steps": [
+  {
+   "wait_for": {
+    "text": "dst",
+    "timeout_ms": 15000
+   }
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "key": "Tab"
+  },
+  {
+   "wait_ms": 2500,
+   "snap": "after"
+  }
+ ]
+}

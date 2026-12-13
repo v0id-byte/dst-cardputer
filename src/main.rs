@@ -249,6 +249,10 @@ pub const K_DEL: u8 = 11;
 /// width is fixed here rather than trusted from the pty.
 const PANEL_COLS: usize = 53;
 
+/// Latched talk: a Tab hold longer than this (measured from the armed start)
+/// is the launcher's 3 s screen-lock gesture, so the take is dropped.
+const LATCH_MAX_HOLD_MS: u128 = 1800;
+
 /// Control bytes used for PageUp/PageDown: the device sends them as CSI 5~/6~
 /// (fn+L / fn+M), so a single-byte code lets every screen match them without
 /// its own sequence parser. Ctrl-K/Ctrl-L are unused by dst and map here too.
@@ -2087,6 +2091,21 @@ impl Scr {
                 Some(0x09) | Some(b'\r') | Some(b'\n') if latched => break,
                 Some(0x09) => {
                     quiet_ms = 0;
+                    // Latched mode starts on a short hold; a hold this long is
+                    // the launcher's 3 s Tab screen-lock gesture, not talk.
+                    if latch && !resume && t0.elapsed().as_millis() >= LATCH_MAX_HOLD_MS {
+                        self.vlog("tab held past the latch window - screen lock, take dropped");
+                        // Swallow the rest of the held key's auto-repeat so it
+                        // cannot arm a fresh take before the screen locks.
+                        while let Some(b) = self.wait_byte(400) {
+                            if b != 0x09 {
+                                self.push_back(&[b]);
+                                break;
+                            }
+                        }
+                        cancelled = true;
+                        break;
+                    }
                     self.note = Some(rec_note(latched));
                     self.draw();
                 }
