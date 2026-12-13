@@ -34,6 +34,7 @@
 //! tui:
 //!   queued_default: true
 //!   auto_send_voice: true
+//!   voice_latch: true          # hold Tab ~0.5 s to start, release, tap Tab/Enter to stop
 //!
 //! # DSH-style patch rows: disable a tool, or pass it config
 //! insert:
@@ -561,6 +562,11 @@ pub struct Config {
     pub asr_model: String,
     pub queued_default: bool,
     pub auto_send_voice: bool,
+    /// Latched talk: a short Tab hold starts recording, which keeps going
+    /// after release until Tab/Enter (stop) or Esc (cancel). The Cardputer
+    /// launcher locks the screen on a 3 s Tab hold, so hold-to-talk cannot
+    /// run long there.
+    pub voice_latch: bool,
     /// UI language: en | zh | es | ja | de | it (default en).
     pub language: String,
     /// One-time interaction tips have been shown.
@@ -630,6 +636,7 @@ impl Default for Config {
             asr_model: String::new(),
             queued_default: true,
             auto_send_voice: true,
+            voice_latch: true,
             language: "en".into(),
             tips_shown: false,
             hw_survey_done: false,
@@ -747,6 +754,9 @@ impl Config {
             }
             if let Some(v) = tui.get("auto_send_voice").and_then(|v| v.as_bool()) {
                 self.auto_send_voice = v;
+            }
+            if let Some(v) = tui.get("voice_latch").and_then(|v| v.as_bool()) {
+                self.voice_latch = v;
             }
             if let Some(v) = tui.get("language").and_then(|v| v.as_str()) {
                 self.language = v.to_string();
@@ -925,6 +935,7 @@ impl Config {
         s.push_str("tui:\n");
         s.push_str(&format!("  queued_default: {}\n", self.queued_default));
         s.push_str(&format!("  auto_send_voice: {}\n", self.auto_send_voice));
+        s.push_str(&format!("  voice_latch: {}\n", self.voice_latch));
         s.push_str(&format!("  language: {}\n", yaml_quote(&self.language)));
         s.push_str(&format!("  tips_shown: {}\n", self.tips_shown));
         s.push_str(&format!("  hw_survey_done: {}\n", self.hw_survey_done));

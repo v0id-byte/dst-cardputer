@@ -112,6 +112,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | key | default | meaning |
 | --- | --- | --- |
 | `tui.queued_default` | `true` | queue input while a turn runs (`Shift+Enter` overtakes) |
+| `tui.voice_latch` | `true` | Latched talk: hold Tab ~0.5 s to start, release and speak, tap Tab or Enter to stop (Esc cancels), up to 90 s. `false` = classic hold-to-talk (release stops, 30 s cap). The Cardputer launcher locks the screen on a 3 s Tab hold, so latched is the default. |
 | `tui.auto_send_voice` | `true` | send on release when the prompt was empty; with text in the prompt the take is always inserted as dictation (no auto-send, no overwrite) |
 | `tui.language` | `en` | UI language: `en`, `zh`, `es`, `ja`, `de`, `it` |
 | `tui.mode` | `normal` | `normal` or `creator` (see `docs/CREATOR.md`) |

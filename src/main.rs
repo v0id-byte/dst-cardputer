@@ -110,6 +110,8 @@ pub struct Scr {
     allow_empty: bool,
     /// Submit automatically once speech fills the input.
     auto_send: bool,
+    /// Latched talk (see `Config::voice_latch`).
+    voice_latch: bool,
     /// Incomplete UTF-8 sequence being assembled from keystrokes.
     utf8_buf: Vec<u8>,
     /// Full-screen panel currently taking over the display.
@@ -388,6 +390,7 @@ impl Scr {
             mask: false,
             allow_empty: false,
             auto_send: true,
+            voice_latch: true,
             utf8_buf: Vec::new(),
             artifact: None,
             splash_done: false,
@@ -2067,18 +2070,25 @@ impl Scr {
         // recording before the user finished). The debounce path already
         // proved the key is down, so it may stop on the first quiet window.
         let mut quiet_ms = 0u32;
+        // Latched mode: once the hold is released the take keeps running and
+        // the next Tab/Enter ends it (the launcher locks on a 3 s Tab hold).
+        let latch = self.voice_latch;
+        let mut latched = false;
+        let cap = if latch { 90.0 } else { 30.0 };
         loop {
+            let rec_note = |latched: bool| {
+                format!(
+                    "\x1b[31m\u{25cf} REC\x1b[90m {:.1}s{}",
+                    t0.elapsed().as_secs_f32(),
+                    if latched { " \u{b7} Tab/Enter=stop Esc=cancel" } else { "" }
+                )
+            };
             match self.read_key_timeout() {
+                Some(0x09) | Some(b'\r') | Some(b'\n') if latched => break,
                 Some(0x09) => {
                     quiet_ms = 0;
-                    self.note = Some(format!(
-                        "\x1b[31m\u{25cf} REC\x1b[90m {:.1}s",
-                        t0.elapsed().as_secs_f32()
-                    ));
+                    self.note = Some(rec_note(latched));
                     self.draw();
-                    if t0.elapsed().as_secs_f32() > 30.0 {
-                        break; // hard cap
-                    }
                 }
                 Some(0x03) | Some(0x1b) => {
                     cancelled = true;
@@ -2088,10 +2098,20 @@ impl Scr {
                 None => {
                     quiet_ms += 300;
                     let limit = if resume { 900 } else { 300 };
-                    if quiet_ms >= limit {
-                        break; // key released
+                    if !latched && quiet_ms >= limit {
+                        if !latch {
+                            break; // key released
+                        }
+                        latched = true;
+                    }
+                    if latched {
+                        self.note = Some(rec_note(true));
+                        self.draw();
                     }
                 }
+            }
+            if t0.elapsed().as_secs_f32() > cap {
+                break; // hard cap
             }
         }
         if cancelled {
@@ -8399,6 +8419,7 @@ start another one in a different terminal or tmux window"
     }
     scr.speech_ok = config_rc.borrow().capabilities().asr;
     scr.auto_send = config_rc.borrow().auto_send_voice;
+    scr.voice_latch = config_rc.borrow().voice_latch;
     scr.creator = config_rc.borrow().creator;
     device::set_status_hw(config_rc.borrow().status_hw);
     if scr.creator {
@@ -8702,6 +8723,7 @@ start another one in a different terminal or tmux window"
                 // The config wizard edits these live; the screen must follow
                 // immediately instead of keeping the startup values.
                 scr.auto_send = config_rc.borrow().auto_send_voice;
+                scr.voice_latch = config_rc.borrow().voice_latch;
                 let caps_now = config_rc.borrow().capabilities();
                 let creator_now = config_rc.borrow().creator;
                 if caps_now.web_tools != caps_at_start.web_tools

@@ -800,6 +800,17 @@ def check_esc_hold(screens, reqs, work):
     ]
 
 
+def check_voice_latch(screens, reqs, work):
+    latched = screens.get("latched", "")
+    reply = screens.get("reply", "")
+    return [
+        ("REC" in latched and "Tab/Enter=stop" in latched,
+         "after the Tab hold is released the take keeps recording (latched)"),
+        ("Heard: hello from voice." in reply,
+         "a tap on Tab ends the latched take and sends it"),
+    ]
+
+
 def check_rewind(screens, reqs, work):
     menu = screens.get("menu", "")
     restored = screens.get("restored", "")
@@ -2745,6 +2756,7 @@ CHECKS = {
     "new_tools": check_new_tools,
     "rewind": check_rewind,
     "esc_hold": check_esc_hold,
+    "voice_latch": check_voice_latch,
     "steering": check_steering,
     "i18n_es": check_i18n_es,
     "job_manager": check_job_manager,

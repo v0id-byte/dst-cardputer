@@ -6,6 +6,7 @@ api:
 voice:
   tts_voice: stella
 tui:
+  voice_latch: false
   queued_default: true
   auto_send_voice: true
   language: en
