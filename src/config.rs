@@ -568,6 +568,8 @@ pub struct Config {
     /// First-run setup asked whether to scan the local hardware into the
     /// hardware-info skill (see hwinfo.rs). Asking happens once.
     pub hw_survey_done: bool,
+    /// Show battery / network / proxy node on the status row (`tui.status_hw`).
+    pub status_hw: bool,
     pub disabled_tools: Vec<String>,
     pub tool_config: Vec<(String, Y)>,
     /// Steps (model requests) allowed in one turn. 0 = no limit.
@@ -631,6 +633,7 @@ impl Default for Config {
             language: "en".into(),
             tips_shown: false,
             hw_survey_done: false,
+            status_hw: true,
             disabled_tools: Vec::new(),
             tool_config: Vec::new(),
             max_steps: 0,
@@ -746,6 +749,9 @@ impl Config {
             }
             if let Some(v) = tui.get("hw_survey_done").and_then(|v| v.as_bool()) {
                 self.hw_survey_done = v;
+            }
+            if let Some(v) = tui.get("status_hw").and_then(|v| v.as_bool()) {
+                self.status_hw = v;
             }
             if let Some(v) = tui.get("mode").and_then(|v| v.as_str()) {
                 self.creator = v.eq_ignore_ascii_case("creator");
@@ -911,6 +917,7 @@ impl Config {
         s.push_str(&format!("  language: {}\n", yaml_quote(&self.language)));
         s.push_str(&format!("  tips_shown: {}\n", self.tips_shown));
         s.push_str(&format!("  hw_survey_done: {}\n", self.hw_survey_done));
+        s.push_str(&format!("  status_hw: {}\n", self.status_hw));
         s.push_str(&format!(
             "  mode: {}\n",
             if self.creator { "creator" } else { "normal" }

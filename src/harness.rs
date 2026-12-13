@@ -852,7 +852,7 @@ pub fn run_turn(
             let idx = msgs.len();
             let mut content = J::s(&o.content);
             let mut shown_image: Option<String> = None;
-            if o.name == "read_image" && !o.is_error {
+            if (o.name == "read_image" || o.name == "camera_capture") && !o.is_error {
                 if let Some(v) = &o.value {
                     let url = v
                         .get("data_url")

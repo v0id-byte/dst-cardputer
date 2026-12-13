@@ -160,7 +160,14 @@ table:
 | goals | `get_goal`, `create_goal`, `update_goal` |
 | memory | `memory_write`, `memory_read`, `memory_search` |
 | scheduling | `cron`, `watch` |
+| device hardware (only when present) | `device_status`, `camera_capture`, `ir`, `imu` |
 | creator mode | `app_run`, `app_test`, `skill_save`, `skill_file`, `skill_rollback` |
+
+The device tools (see [Device hardware tools](docs/CONFIGURATION.md#device-hardware-tools))
+read battery/network/proxy/CPU state, take a photo (`look: true` shows it to the
+model), receive/learn/send infrared codes and read the IMU. They are registered
+only when the hardware exists, and the status row can show battery, link and
+proxy node (`tui.status_hw`).
 
 Any MCP server in `~/.dst/mcp.json` adds its tools as `mcp__<server>__<tool>`.
 
