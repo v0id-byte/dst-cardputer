@@ -1716,6 +1716,28 @@ impl Scr {
         handled
     }
 
+    /// After a double Esc: is the key actually being held (auto-repeat)?
+    /// Waits briefly for a third Esc; if one comes, drains the rest of the
+    /// burst and returns true. Any other byte is put back.
+    fn esc_is_held(&self) -> bool {
+        match self.wait_byte(300) {
+            Some(0x1b) => {
+                while let Some(b) = self.wait_byte(400) {
+                    if b != 0x1b {
+                        self.push_back(&[b]);
+                        break;
+                    }
+                }
+                true
+            }
+            Some(b) => {
+                self.push_back(&[b]);
+                false
+            }
+            None => false,
+        }
+    }
+
     fn pop_pending(&self) -> Option<u8> {
         self.pending.borrow_mut().pop_front()
     }
@@ -2783,6 +2805,13 @@ impl Scr {
                     self.last_esc = Some(now);
                     if dbl {
                         self.last_esc = None;
+                        // Holding Esc (the launcher's 3 s "return home" gesture)
+                        // auto-repeats it; only a real double tap rewinds. A
+                        // third Esc right behind means the key is held: swallow
+                        // the whole burst instead of opening the picker.
+                        if self.esc_is_held() {
+                            continue;
+                        }
                         return Some("/rewind".to_string());
                     }
                     crate::voice::request_stop();
@@ -3142,6 +3171,14 @@ mod inline_tests {
         let with_disabled = super::build_system_prompt(&cfg, &[], caps_all);
         assert!(with_disabled.contains("CAPABILITIES"));
         assert!(with_disabled.contains("speak, cron"));
+    }
+
+    #[test]
+    fn zombie_proc_stat_counts_as_dead() {
+        assert!(super::proc_stat_is_dead("22440 (dst) Z 1034 22440 0 0"));
+        assert!(super::proc_stat_is_dead("7 (a) b) X 1"));
+        assert!(!super::proc_stat_is_dead("28478 (dst) S 1034 28478"));
+        assert!(!super::proc_stat_is_dead(""));
     }
 
     #[test]
@@ -4900,6 +4937,16 @@ fn tty_lock_name(tty: &str) -> String {
     out
 }
 
+/// `/proc/<pid>/stat` state is the field after the `(comm)`: `Z` zombie or
+/// `X` dead means the process is gone.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn proc_stat_is_dead(stat: &str) -> bool {
+    stat.rfind(')')
+        .and_then(|i| stat[i + 1..].split_whitespace().next())
+        .map(|st| st == "Z" || st == "X")
+        .unwrap_or(false)
+}
+
 /// Is `pid` a live `dst` process? Linux can name it exactly; elsewhere a live
 /// pid is good enough (the lock dir is per user and stale files are reused).
 fn is_dst_process(pid: u32) -> bool {
@@ -4910,7 +4957,11 @@ fn is_dst_process(pid: u32) -> bool {
             return false;
         }
         let comm = std::fs::read_to_string(format!("{proc_dir}/comm")).unwrap_or_default();
-        matches!(comm.trim(), "dst" | "dst.exe")
+        // An exited dst its parent never reaped (the Cardputer launcher leaves
+        // `[dst] <defunct>` behind when its terminal closes) still has a /proc
+        // entry; it holds no terminal, so it must not block a new instance.
+        let stat = std::fs::read_to_string(format!("{proc_dir}/stat")).unwrap_or_default();
+        matches!(comm.trim(), "dst" | "dst.exe") && !proc_stat_is_dead(&stat)
     }
     #[cfg(not(target_os = "linux"))]
     {

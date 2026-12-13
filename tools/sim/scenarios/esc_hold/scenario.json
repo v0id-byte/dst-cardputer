@@ -1,0 +1,223 @@
+{
+ "steps": [
+  {
+   "wait_for": {
+    "text": "dst",
+    "timeout_ms": 10000
+   }
+  },
+  {
+   "send": "first task"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 700,
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "send": "second task"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 700,
+    "timeout_ms": 20000
+   },
+   "snap": "before"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held0"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held1"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held2"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held3"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held4"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held5"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held6"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held7"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held8"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33,
+   "snap": "held9"
+  },
+  {
+   "wait_ms": 900,
+   "snap": "held"
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 150
+  },
+  {
+   "key": "Esc"
+  },
+  {
+   "wait_for": {
+    "text": "Rewind to an earlier message",
+    "timeout_ms": 5000
+   },
+   "snap": "tapped"
+  }
+ ]
+}

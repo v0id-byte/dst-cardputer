@@ -789,6 +789,17 @@ def check_new_tools(screens, reqs, work):
     return checks
 
 
+def check_esc_hold(screens, reqs, work):
+    held = "".join(v for k, v in screens.items() if k.startswith("held"))
+    tapped = screens.get("tapped", "")
+    return [
+        ("Rewind to an earlier message" not in held,
+         "holding Esc (auto-repeat burst) does not open the rewind picker"),
+        ("Rewind to an earlier message" in tapped,
+         "a real double Esc still opens the rewind picker"),
+    ]
+
+
 def check_rewind(screens, reqs, work):
     menu = screens.get("menu", "")
     restored = screens.get("restored", "")
@@ -2733,6 +2744,7 @@ CHECKS = {
     "ux2": check_ux2,
     "new_tools": check_new_tools,
     "rewind": check_rewind,
+    "esc_hold": check_esc_hold,
     "steering": check_steering,
     "i18n_es": check_i18n_es,
     "job_manager": check_job_manager,
