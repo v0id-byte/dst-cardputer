@@ -1,0 +1,111 @@
+{
+ "responses": [
+  {
+   "reasoning": "Delegate the lookup.",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "t1",
+     "name": "task",
+     "arguments": {
+      "description": "find magic number",
+      "prompt": "SUB-BRIEF: read ~/notes.txt and report the magic number.",
+      "mode": "explore"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "reasoning": "read it",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "s1",
+     "name": "read_file",
+     "arguments": {
+      "path": "~/notes.txt"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "initial_delay_ms": 2500,
+   "reasoning": "report",
+   "content": "SUBREPORT: the magic number is 42.",
+   "finish_reason": "stop"
+  },
+  {
+   "reasoning": "relay",
+   "content": "Main: it is 42.",
+   "finish_reason": "stop"
+  },
+  {
+   "reasoning": "Delegate a restart.",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "t2",
+     "name": "task",
+     "arguments": {
+      "description": "restart foo",
+      "prompt": "SUB-BRIEF-2: restart the foo service.",
+      "mode": "general"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "reasoning": "try it",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "s2",
+     "name": "bash",
+     "arguments": {
+      "command": "systemctl restart foo"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "reasoning": "report",
+   "content": "SUBREPORT-2: the restart was denied.",
+   "finish_reason": "stop"
+  },
+  {
+   "reasoning": "relay",
+   "content": "Main: restart denied.",
+   "finish_reason": "stop"
+  },
+  {
+   "reasoning": "Delegate slow work.",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "t3",
+     "name": "task",
+     "arguments": {
+      "description": "slow survey",
+      "prompt": "SUB-BRIEF-3: survey everything."
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "initial_delay_ms": 6000,
+   "reasoning": "slow",
+   "content": "This sub-agent report must never arrive.",
+   "finish_reason": "stop"
+  },
+  {
+   "reasoning": "after",
+   "content": "Main: recovered after cancel.",
+   "finish_reason": "stop"
+  }
+ ]
+}

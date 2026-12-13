@@ -2697,7 +2697,98 @@ def check_ask_user(screens, reqs, work):
     return checks
 
 
+def check_subagent(screens, reqs, work):
+    """`task`: the sub-agent runs in a fresh context and only its report returns."""
+    def system_of(body):
+        for m in body.get("messages") or []:
+            if m.get("role") == "system":
+                return str(m.get("content") or "")
+        return ""
+
+    def tools_of(body):
+        return [(t.get("function") or {}).get("name")
+                for t in (body.get("tools") or []) if isinstance(t, dict)]
+
+    def joined(body):
+        return "\n".join(str(m.get("content") or "") for m in (body.get("messages") or []))
+
+    sub = [b for b in reqs if "You are a sub-agent of dst" in system_of(b)]
+    main = [b for b in reqs if b not in sub]
+    checks = []
+    checks.append((len(sub) == 5 and len(main) == 6,
+                   f"6 main + 5 sub-agent requests ({len(main)} main, {len(sub)} sub)"))
+    checks.append((all("task" in tools_of(b) for b in main),
+                   "the main agent is offered the task tool"))
+    if sub:
+        first = sub[0]
+        users = [str(m.get("content") or "") for m in first.get("messages") or []
+                 if m.get("role") == "user"]
+        checks.append((users == ["SUB-BRIEF: read ~/notes.txt and report the magic number."],
+                       f"the sub-agent's only user message is the brief ({users})"))
+        text = joined(first)
+        checks.append(("what is the magic number?" not in text
+                       and "You are dst, an autonomous" not in text,
+                       "the sub-agent does not see the main conversation or system prompt"))
+        names = tools_of(first)
+        bad = [n for n in names if n in WRITE_TOOLS or n == "task"]
+        checks.append((not bad and "read_file" in names,
+                       f"explore sub-agent gets read-only tools, no task ({bad})"))
+        checks.append(("SECRET-INTERMEDIATE-LINE" in joined(sub[1]),
+                       "the sub-agent received its own tool output"))
+    if len(sub) >= 4:
+        names = tools_of(sub[2])
+        checks.append(("bash" in names and "task" not in names and "ask_user" not in names,
+                       "general sub-agent: full work tools minus task/ask_user"))
+        bash_res = [str(m.get("content") or "") for m in sub[3].get("messages") or []
+                    if m.get("role") == "tool"]
+        checks.append((any("permission denied" in r for r in bash_res),
+                       "the sub-agent's dangerous bash call went through the permission gate"))
+    if len(main) >= 2:
+        results = [str(m.get("content") or "") for m in main[1].get("messages") or []
+                   if m.get("role") == "tool"]
+        checks.append((results == ["SUBREPORT: the magic number is 42."],
+                       f"the main agent gets only the final report ({results})"))
+        everything = "\n".join(joined(b) for b in main)
+        checks.append(("SECRET-INTERMEDIATE-LINE" not in everything
+                       and "read it" not in everything,
+                       "intermediate tool output never enters the main conversation"))
+        roles = [m.get("role") for m in main[1].get("messages") or []]
+        checks.append((roles.count("tool") == 1,
+                       f"one tool message for the task call ({roles})"))
+    if len(main) >= 4:
+        results = [str(m.get("content") or "") for m in main[3].get("messages") or []
+                   if m.get("role") == "tool"]
+        checks.append((any("SUBREPORT-2" in r for r in results),
+                       "the general sub-agent's report reaches the main agent"))
+    live = screens.get("live", "")
+    done = screens.get("done", "")
+    final = screens.get("general", "")
+    checks.append(("\u2387 find magic number \u00b7 1 tools" in live,
+                   "live row shows the sub-agent label and tool count"))
+    checks.append(("\u2387 task: find magic number" in done
+                   and "\u2387 find magic number done (1 tools" in done,
+                   "start and done lines are shown"))
+    checks.append(("SECRET-INTERMEDIATE-LINE" not in done,
+                   "sub-agent tool output stays out of the transcript"))
+    checks.append(("\u2387 restart foo done" in final and "Main: restart denied." in final,
+                   "second sub-agent settles and the main turn continues"))
+    cancelled = screens.get("cancelled", "")
+    checks.append(("\u2387 slow survey cancelled" in cancelled
+                   and "must never arrive" not in cancelled,
+                   "Esc cancels a running sub-agent"))
+    if len(main) >= 6:
+        results = [str(m.get("content") or "") for m in main[-1].get("messages") or []
+                   if m.get("role") == "tool"]
+        checks.append((any("cancelled" in r for r in results)
+                       and len(main[-1].get("messages") or []) > len(main[-2].get("messages") or []),
+                       "the cancelled task call still has a tool result in the history"))
+    checks.append(("Main: recovered after cancel." in screens.get("recovered", ""),
+                   "the next turn runs normally after the cancel"))
+    return checks
+
+
 CHECKS = {
+    "subagent": check_subagent,
     "ask_user": check_ask_user,
     "creator_app_flow": check_creator_app_flow,
     "esc_queue": check_esc_queue,

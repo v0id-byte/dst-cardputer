@@ -37,6 +37,7 @@ mod sandbox;
 mod session;
 mod shortcuts;
 mod skills;
+mod subagent;
 mod todo;
 mod usage;
 mod json;
@@ -181,6 +182,9 @@ pub struct Scr {
     hist_draft: String,
     on_tick: Option<Box<dyn FnMut(&mut Scr)>>,
 }
+
+/// Characters of one tool result kept for the CtrlO viewer.
+const MAX_LOG_CHARS: usize = 6000;
 
 /// One recorded tool call for the CtrlO viewer: the expanded arguments and the
 /// settled output are kept together so a past call can be re-read in full.
@@ -364,6 +368,14 @@ struct Menu {
 }
 
 impl Scr {
+    /// Append one call to the CtrlO viewer, keeping the newest 20.
+    fn log_tool(&mut self, entry: ToolLogEntry) {
+        if self.tool_log.len() >= 20 {
+            self.tool_log.remove(0);
+        }
+        self.tool_log.push(entry);
+    }
+
     fn new() -> Scr {
         let (r, c) = term_size();
         Scr {
@@ -3153,7 +3165,7 @@ mod inline_tests {
         };
         let mut cfg = crate::config::Config::default();
         let normal_prompt = super::build_system_prompt(&cfg, &[], caps_all);
-        for def in super::build_registry(caps_all, false, &[]) {
+        for def in super::build_registry(caps_all, false, &[], true) {
             if !def.name.starts_with("mcp__") {
                 assert!(
                     normal_prompt.contains(def.name),
@@ -3176,7 +3188,7 @@ mod inline_tests {
             updated: String::new(),
         };
         let creator_prompt = super::build_system_prompt(&cfg, &[skill], caps_all);
-        for def in super::build_registry(caps_all, true, &[]) {
+        for def in super::build_registry(caps_all, true, &[], true) {
             if !def.name.starts_with("mcp__") {
                 assert!(
                     creator_prompt.contains(def.name),
@@ -3204,7 +3216,7 @@ mod inline_tests {
 
         // disabled_tools removes tools from the registry and notifies the prompt.
         let disabled = vec!["speak".to_string(), "cron".to_string()];
-        let filtered = super::build_registry(caps_all, false, &disabled);
+        let filtered = super::build_registry(caps_all, false, &disabled, true);
         assert!(!filtered.iter().any(|t| t.name == "speak" || t.name == "cron"));
         cfg.disabled_tools = disabled;
         let with_disabled = super::build_system_prompt(&cfg, &[], caps_all);
@@ -3590,6 +3602,16 @@ usually fit this screen; keep `need_content=false` by default).\n\
 - `fetch`: read one http(s) URL as Markdown after `search` when summaries are not enough.\n\
 - `ocr`: extract text page-by-page from a local PDF, Word, PowerPoint, or image file \
 (use `purpose=rich_layout_recognition` when tables or layout matter).";
+
+const SUBAGENT_GUIDANCE: &str = "\n\nSUB-AGENTS\n\
+- `task`: hand self-contained work to a sub-agent with a fresh context; only its final \
+report comes back, so the bulk never fills this conversation. Use it for broad searches, \
+reading many files, running tests or commands with long output, and multi-step research. \
+For a single known file or one quick command, act directly instead.\n\
+- It sees nothing of this conversation and cannot ask the user: write a complete brief \
+(goal, paths, what to report). `mode=explore` (default) is read-only; `mode=general` may \
+edit and run commands under the same permission checks. One runs at a time; check any \
+claim that matters before relying on it.";
 
 const VOICE_GUIDANCE: &str = "\n\nVOICE\n\
 - `speak`: text-to-speech via the device speaker ONLY when the user explicitly asks to be \
@@ -4070,6 +4092,15 @@ impl<'a> harness::Ui for TermUi<'a> {
                     self.tools.insert(id, (name, title, std::time::Instant::now(), args));
                     return;
                 }
+                if name == crate::subagent::NAME {
+                    // One line: the brief itself stays in CtrlO, the live
+                    // row follows the sub-agent, and `SubDone` closes it.
+                    let cols = self.scr.cols;
+                    self.scr
+                        .push(&fit_dots(&i18n::tf("sub_start", &[&title]), cols), K_TOOL);
+                    self.tools.insert(id, (name, title, std::time::Instant::now(), args));
+                    return;
+                }
                 // Expand the call while it runs: the args are what the user
                 // wants to see, not a truncated summary. Long values are
                 // folded and the full text stays in CtrlO. An artifact body is
@@ -4123,17 +4154,17 @@ impl<'a> harness::Ui for TermUi<'a> {
                     return;
                 }
                 // Keep the full call + result for the CtrlO viewer.
-                if self.scr.tool_log.len() >= 20 {
-                    self.scr.tool_log.remove(0);
-                }
-                let log_content: String = content.chars().take(6000).collect();
-                self.scr.tool_log.push(ToolLogEntry {
+                self.scr.log_tool(ToolLogEntry {
                     name: name.clone(),
                     args,
-                    content: log_content,
+                    content: content.chars().take(MAX_LOG_CHARS).collect(),
                     is_error,
                     secs: took,
                 });
+                if name == crate::subagent::NAME {
+                    // `SubDone` already printed the closing line.
+                    return;
+                }
                 let cols = self.scr.cols;
                 // When sibling tools are still running in parallel, tag the
                 // settled line with the tool name so out-of-order completion
@@ -4190,6 +4221,39 @@ impl<'a> harness::Ui for TermUi<'a> {
                 if !ok {
                     self.scr.push(&i18n::tf("ui_compaction_failed", &[&note]), K_DIM);
                 }
+            }
+            Ev::SubAgent { label, tools, secs } => {
+                let text = i18n::tf(
+                    "sub_live",
+                    &[&label, &tools.to_string(), &format!("{secs:.0}")],
+                );
+                self.scr.live = Some((1, fit_dots(&text, self.scr.cols)));
+                self.scr.draw();
+            }
+            Ev::SubTool { name, args, content, is_error, secs } => {
+                // Sub-agent calls go to CtrlO only: a long exploration would
+                // otherwise scroll the 12-row transcript away.
+                if self.scr.turn_tools.len() < 200 {
+                    self.scr.turn_tools.push(name.clone());
+                }
+                self.scr.log_tool(ToolLogEntry {
+                    name: format!("{}/{name}", crate::subagent::NAME),
+                    args,
+                    content: content.chars().take(MAX_LOG_CHARS).collect(),
+                    is_error,
+                    secs,
+                });
+            }
+            Ev::SubDone { label, tools, secs, outcome } => {
+                self.scr.live = None;
+                let key = match outcome {
+                    "ok" => "sub_done",
+                    "cancelled" => "sub_cancelled",
+                    _ => "sub_failed",
+                };
+                let text = i18n::tf(key, &[&label, &tools.to_string(), &format!("{secs:.0}")]);
+                let kind = if outcome == "ok" { K_TOOL } else { K_ERR };
+                self.scr.push(&fit_dots(&text, self.scr.cols), kind);
             }
             Ev::StateReport(t) => self.scr.set_state(t),
             Ev::TurnEnd { .. } => {
@@ -8048,6 +8112,7 @@ fn build_registry(
     caps: config::Capabilities,
     creator: bool,
     disabled: &[String],
+    subagents: bool,
 ) -> Vec<tool::ToolDef> {
     let mut reg = tools::registry(caps);
     reg.extend(ask::tool_defs());
@@ -8061,6 +8126,9 @@ fn build_registry(
     if creator {
         reg.extend(apps::tool_defs());
         reg.extend(skills::tool_defs());
+    }
+    if subagents {
+        reg.push(subagent::tool_def());
     }
     reg.extend(mcp::tool_defs());
     let mut seen = std::collections::HashSet::new();
@@ -8088,6 +8156,9 @@ fn build_system_prompt(
     }
     if caps.speech {
         system_prompt.push_str(VOICE_GUIDANCE);
+    }
+    if c.subagents {
+        system_prompt.push_str(SUBAGENT_GUIDANCE);
     }
     if !caps.web_tools || !caps.speech || !caps.asr || !c.disabled_tools.is_empty() {
         system_prompt.push_str("\n\nCAPABILITIES");
@@ -8342,6 +8413,7 @@ fn main() {
         caps_at_start,
         creator_at_start,
         &disabled_at_start,
+        config_rc.borrow().subagents,
     )));
     let system_prompt = build_system_prompt(&config_rc.borrow(), &skill_list, caps_at_start);
     let shared_tdefs = std::rc::Rc::new(std::cell::RefCell::new(tool::definitions(
@@ -8389,7 +8461,7 @@ fn main() {
         );
         println!("mode={}", if creator { "creator" } else { "normal" });
         let disabled = config_rc.borrow().disabled_tools.clone();
-        let mode_reg = build_registry(caps, creator, &disabled);
+        let mode_reg = build_registry(caps, creator, &disabled, config_rc.borrow().subagents);
         let mut names: Vec<&str> = mode_reg.iter().map(|t| t.name).collect();
         names.sort();
         println!("tools={}", names.join(","));
@@ -8755,7 +8827,9 @@ start another one in a different terminal or tmux window"
                     // The registry follows both capabilities and the creator
                     // mode: the app_* tools exist only while it is on.
                     let disabled = config_rc.borrow().disabled_tools.clone();
-                    let next_reg = build_registry(caps_at_start, creator_at_start, &disabled);
+                    let subagents = config_rc.borrow().subagents;
+                    let next_reg =
+                        build_registry(caps_at_start, creator_at_start, &disabled, subagents);
                     *shared_tdefs.borrow_mut() = tool::definitions(&next_reg);
                     *shared_reg.borrow_mut() = next_reg;
                     scr.speech_ok = caps_now.asr;

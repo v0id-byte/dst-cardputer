@@ -2,7 +2,8 @@
 //!
 //! A **step** is one model request plus the tools it calls. A **turn** is zero
 //! or more steps. Event order is DSH's, minus the seams that do not exist on a
-//! 512 MB single-user device (no sandbox, no approval, no subagents):
+//! 512 MB single-user device (no sandbox, no approval; `task` sub-agents run
+//! in-process, see subagent.rs):
 //!
 //! ```text
 //! turn/start
@@ -151,6 +152,24 @@ pub enum Ev {
     CompactingDone { ok: bool, note: String },
     /// The agent asked to take over the screen with a fixed-size paginated panel.
     Artifact(J),
+    /// A `task` sub-agent is running: live status for the progress line.
+    SubAgent { label: String, tools: u32, secs: f32 },
+    /// One tool call a sub-agent finished (for the CtrlO log, not the
+    /// transcript: the main history never sees it).
+    SubTool {
+        name: String,
+        args: String,
+        content: String,
+        is_error: bool,
+        secs: f32,
+    },
+    /// A `task` sub-agent settled. `outcome` is `ok`, `failed` or `cancelled`.
+    SubDone {
+        label: String,
+        tools: u32,
+        secs: f32,
+        outcome: &'static str,
+    },
     /// Harness-level notice (limit reached, failure, compaction).
     Note(String),
     /// Informational notice (compaction done, pruned, step budget reached).
@@ -726,6 +745,59 @@ fn hard_trim(msgs: &mut Vec<J>) -> bool {
     true
 }
 
+/// Execute one batch of tool calls. `task` calls are not ordinary tool bodies:
+/// they run a whole sub-agent turn on this thread (it needs the model config,
+/// the registry and the UI for Esc and approvals), one at a time, in model
+/// order between the plain segments around them.
+fn run_calls(
+    cfg: &Cfg,
+    opts: &RunOpts,
+    reg: &[ToolDef],
+    calls: &[Call],
+    ui: &mut dyn Ui,
+) -> Vec<tool::Outcome> {
+    let registered = reg.iter().any(|t| t.name == crate::subagent::NAME);
+    let is_task = |c: &Call| registered && c.name == crate::subagent::NAME;
+    let mut out: Vec<tool::Outcome> = Vec::with_capacity(calls.len());
+    let mut i = 0;
+    while i < calls.len() {
+        if i > 0 && ui.interrupted() {
+            // The user stopped the turn: every call still owes a result, but
+            // nothing after the interrupt may run.
+            for c in &calls[i..] {
+                out.push(tool::Outcome {
+                    call_id: c.id.clone(),
+                    name: c.name.clone(),
+                    content: "error: cancelled: the user interrupted the turn before this call ran"
+                        .to_string(),
+                    is_error: true,
+                    context: None,
+                    value: None,
+                });
+            }
+            break;
+        }
+        if is_task(&calls[i]) {
+            out.push(crate::subagent::run_call(cfg, opts, reg, &calls[i], ui));
+            i += 1;
+            continue;
+        }
+        let end = calls[i..]
+            .iter()
+            .position(|c| is_task(c))
+            .map(|p| i + p)
+            .unwrap_or(calls.len());
+        let mut host = UiHost {
+            ui: &mut *ui,
+            api: cfg.clone(),
+            sandbox: opts.sandbox.clone(),
+        };
+        out.extend(tool::run_batch_with(reg, &calls[i..end], opts.tool_timeout_ms, &mut host));
+        i = end;
+    }
+    out
+}
+
 /// Run one turn: `input` is the claimed user message.
 pub fn run_turn(
     cfg: &Cfg,
@@ -912,14 +984,7 @@ pub fn run_turn(
             })
             .collect();
 
-        let outcomes = {
-            let mut host = UiHost {
-                ui: &mut *ui,
-                api: cfg.clone(),
-                sandbox: opts.sandbox.clone(),
-            };
-            tool::run_batch_with(reg, &calls, opts.tool_timeout_ms, &mut host)
-        };
+        let outcomes = run_calls(cfg, opts, reg, &calls, ui);
 
         let mut contexts: Vec<String> = Vec::new();
         for o in &outcomes {

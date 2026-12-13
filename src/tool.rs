@@ -40,6 +40,7 @@ pub enum DefaultVal {
 
 /// A declared tool parameter. Rules live on the parameter, not the tool
 /// description (DSH tool-design: "put parameter rules on the parameter").
+#[derive(Clone)]
 pub struct Param {
     pub name: &'static str,
     pub kind: &'static str,
@@ -192,6 +193,8 @@ impl Fail {
     }
 }
 
+/// `Clone` lets a sub-agent take a filtered copy of the live registry.
+#[derive(Clone)]
 pub struct ToolDef {
     pub name: &'static str,
     pub description: &'static str,
@@ -279,7 +282,7 @@ fn err_out(c: &Call, message: impl Into<String>) -> Outcome {
 
 /// `tools/pre-execute`: parse, then validate parameter names, types, enums and
 /// bounds. Returns the parsed args or an actionable denial reason.
-fn pre_execute(def: &ToolDef, c: &Call) -> Result<J, String> {
+pub(crate) fn pre_execute(def: &ToolDef, c: &Call) -> Result<J, String> {
     let raw = if c.raw_args.trim().is_empty() { "{}" } else { c.raw_args.as_str() };
     let args = crate::json::parse(raw).ok_or_else(|| "invalid JSON arguments".to_string())?;
     let pairs = match &args {

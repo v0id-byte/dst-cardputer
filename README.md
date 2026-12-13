@@ -76,6 +76,7 @@ intelligence, and `curl` for the wire.
   - [Agent loop](#agent-loop)
   - [Tools](#tools)
   - [Side questions (`/btw`)](#side-questions-btw)
+  - [Sub-agents (`task`)](#sub-agents-task)
   - [Vision input](#vision-input)
   - [Permissions and sandbox](#permissions-and-sandbox)
   - [Goals, context and memory](#goals-context-and-memory)
@@ -147,7 +148,7 @@ and are documented in [`docs/UX-LIVE.md`](docs/UX-LIVE.md).
 
 ### Tools
 
-The model sees 36 tools in normal mode (list yours with `dst --tools`);
+The model sees 37 tools in normal mode (list yours with `dst --tools`);
 creator mode adds the execution and skill-writing tools at the bottom of the
 table:
 
@@ -155,7 +156,7 @@ table:
 | --- | --- |
 | shell & files | `bash`, `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep` |
 | web + vision | `search`, `fetch`, `ocr`, `read_image` |
-| orchestration | `artifact`, `speak`, `rename`, `todo_read`, `todo_write`, `skill`, `state_report`, `exit_plan_mode` |
+| orchestration | `artifact`, `speak`, `rename`, `todo_read`, `todo_write`, `skill`, `state_report`, `exit_plan_mode`, `task` |
 | background | `job_start`, `job_output`, `job_wait`, `job_kill`, `job_list`, `watcher_start`, `watcher_list`, `watcher_stop` |
 | goals | `get_goal`, `create_goal`, `update_goal` |
 | memory | `memory_write`, `memory_read`, `memory_search` |
@@ -184,6 +185,32 @@ artifacts or speech. Its answer opens in the full-screen artifact panel
 (`Esc` closes, `s` saves) and the main transcript, history and session file are
 left exactly as they were, so side questions never pollute the real
 conversation or re-bill later steps. `Esc` while it runs cancels it.
+
+### Sub-agents (`task`)
+
+`/btw` is for you; `task` is for the model. When a job means reading many
+files, broad searches, a test run with long output or multi-step research, the
+model can call `task` with a short `description` and a self-contained `prompt`.
+A sub-agent then runs **in-process** in a fresh context (its own short system
+prompt plus the brief: it never sees the conversation and cannot ask you
+anything), for at most 30 model rounds, one at a time. Only its final report
+(capped at 8 KB) comes back as the tool result; its tool calls and their output
+never enter the main history, so the context stays small and compaction comes
+later. Its tokens are booked as side usage and do not move the context ring.
+
+- `mode=explore` (default) gets the read-only `/btw` tool set;
+  `mode=general` gets the normal tools minus `task` itself (no recursion),
+  `ask_user`, `exit_plan_mode`, goals, `cron`/`watch`/watchers, `todo_write`,
+  `memory_write`, `rename`, `state_report`, `artifact`, `speak`, `app_run` and
+  creator-mode saves. Plan mode always runs `explore`.
+- Every sub-agent tool call goes through the same permission gate, in the
+  current permission mode, as the main agent's: approval prompts open as usual
+  and a deny rule for `task` blocks it outright.
+- On screen: `⎇ task: <description>`, then a live `⎇ <description> · <n> tools
+  · <s>s` row, then `⎇ <description> done (<n> tools, <s>s)`. The sub-agent's
+  individual calls are listed in CtrlO as `task/<tool>`. `Esc` cancels it and
+  the turn.
+- `agent.subagents: false` in `~/.dst/config.yml` removes the tool.
 
 ### Vision input
 
@@ -589,6 +616,7 @@ tui:
   mode: normal               # normal | creator
 agent:
   max_steps: 0               # 0 = unlimited
+  subagents: true            # model may spawn `task` sub-agents
 goal:
   max_rounds: 256
   max_steps: 0

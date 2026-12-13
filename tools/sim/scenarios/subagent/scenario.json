@@ -1,0 +1,104 @@
+{
+ "steps": [
+  {
+   "wait_for": {
+    "text": "dst",
+    "timeout_ms": 15000
+   }
+  },
+  {
+   "send": "what is the magic number?"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_for": {
+    "text": "1 tools",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "snap": "live"
+  },
+  {
+   "wait_for": {
+    "text": "Main: it is 42.",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 600,
+    "timeout_ms": 15000
+   },
+   "snap": "done"
+  },
+  {
+   "send": "restart foo"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_for": {
+    "text": "Main: restart denied.",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 600,
+    "timeout_ms": 15000
+   },
+   "snap": "general"
+  },
+  {
+   "send": "survey"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_for": {
+    "text": "slow survey · 0 tools",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "wait_ms": 400
+  },
+  {
+   "key": "Esc"
+  },
+  {
+   "wait_for": {
+    "text": "slow survey cancelled",
+    "timeout_ms": 10000
+   }
+  },
+  {
+   "wait_ms": 600,
+   "snap": "cancelled"
+  },
+  {
+   "send": "are you there"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_for": {
+    "text": "Main: recovered after cancel.",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 600,
+    "timeout_ms": 15000
+   },
+   "snap": "recovered"
+  }
+ ]
+}

@@ -580,6 +580,9 @@ pub struct Config {
     pub tool_config: Vec<(String, Y)>,
     /// Steps (model requests) allowed in one turn. 0 = no limit.
     pub max_steps: u32,
+    /// Register the `task` tool so the model can spawn sub-agents
+    /// (`agent.subagents`).
+    pub subagents: bool,
     /// Continuation rounds a goal may run. 0 = no limit.
     pub goal_max_rounds: u32,
     /// Steps allowed in one goal round. 0 = no limit.
@@ -644,6 +647,7 @@ impl Default for Config {
             disabled_tools: Vec::new(),
             tool_config: Vec::new(),
             max_steps: 0,
+            subagents: true,
             goal_max_rounds: 256,
             goal_max_steps: 0,
             goal_judge: true,
@@ -805,6 +809,9 @@ impl Config {
             if let Some(v) = agent.get("max_steps").and_then(|v| v.as_f64()) {
                 self.max_steps = v.max(0.0) as u32;
             }
+            if let Some(v) = agent.get("subagents").and_then(|v| v.as_bool()) {
+                self.subagents = v;
+            }
         }
         if let Some(goal) = doc.get("goal") {
             if let Some(v) = goal.get("max_rounds").and_then(|v| v.as_f64()) {
@@ -946,6 +953,7 @@ impl Config {
         ));
         s.push_str("agent:\n");
         s.push_str(&format!("  max_steps: {}\n", self.max_steps));
+        s.push_str(&format!("  subagents: {}\n", self.subagents));
         s.push_str("goal:\n");
         s.push_str(&format!("  max_rounds: {}\n", self.goal_max_rounds));
         s.push_str(&format!("  max_steps: {}\n", self.goal_max_steps));
@@ -1163,7 +1171,7 @@ mod tests {
     #[test]
     fn parses_agent_goal_compaction_context() {
         let y = parse_yaml(
-            "agent:\n  max_steps: 20\n\
+            "agent:\n  max_steps: 20\n  subagents: false\n\
              goal:\n  max_rounds: 5\n  max_steps: 30\n  judge: false\n\
              compaction:\n  enabled: false\n  threshold_tokens: 128000\n  keep_messages: 3\n  max_tokens: 4096\n\
              tools:\n  call_timeout_ms: 9000\n\
@@ -1172,6 +1180,8 @@ mod tests {
         let mut c = Config::default();
         c.apply(&y);
         assert_eq!(c.max_steps, 20);
+        assert!(!c.subagents);
+        assert!(Config::default().subagents);
         assert_eq!(c.goal_max_rounds, 5);
         assert_eq!(c.goal_max_steps, 30);
         assert!(!c.goal_judge);
@@ -1187,6 +1197,7 @@ mod tests {
         let mut c2 = Config::default();
         c2.apply(&doc);
         assert_eq!(c2.max_steps, 20);
+        assert!(!c2.subagents);
         assert_eq!(c2.compact_threshold, 128_000);
         assert_eq!(c2.goal_max_rounds, 5);
     }

@@ -47,6 +47,7 @@ tui:
 
 agent:
   max_steps: 0                # model requests per turn; 0 = unlimited (DSH default)
+  subagents: true             # offer the `task` tool (model-spawned sub-agents)
 
 goal:
   max_rounds: 256             # continuation rounds per goal; 0 = unlimited
@@ -135,6 +136,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | key | default | meaning |
 | --- | --- | --- |
 | `agent.max_steps` | `0` | steps per turn; `0` = unlimited |
+| `agent.subagents` | `true` | register the `task` tool: the model may delegate self-contained work to an in-process sub-agent (fresh context, at most 30 rounds, one at a time); only its final report (≤ 8 KB) enters the conversation and its tokens count as side usage. `false` removes the tool and its prompt section |
 | `goal.max_rounds` | `256` | goal continuation rounds; `0` = unlimited |
 | `goal.max_steps` | `0` | steps per goal round; `0` = unlimited |
 | `goal.judge` | `true` | model self-judges completion |
