@@ -891,7 +891,9 @@ fn camera_exec(a: &J) -> Result<J, Fail> {
         .unwrap_or(0);
     let path = dir.join(format!("camera-{stamp}.jpg"));
     let mut cmd = Command::new(bin);
-    cmd.args(["-n", "-t", "500", "-q", "85", "--width"])
+    // The Cardputer Zero's IMX219 is mounted upside down relative to how the
+    // device is held, so every capture is rotated 180° (hflip + vflip).
+    cmd.args(["-n", "-t", "500", "-q", "85", "--rotation", "180", "--width"])
         .arg(w.to_string())
         .arg("--height")
         .arg(h.to_string())
