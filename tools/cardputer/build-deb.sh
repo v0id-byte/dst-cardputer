@@ -45,7 +45,7 @@ cat > "$stage/DEBIAN/control" <<CTRL
 Package: $pkg
 Version: $ver
 Architecture: arm64
-Maintainer: v0id-byte <222865629+v0id-byte@users.noreply.github.com>
+Maintainer: v0id-byte <v0idqin@gmail.com>
 Installed-Size: $size
 Depends: dtach, alsa-utils
 Section: utils
