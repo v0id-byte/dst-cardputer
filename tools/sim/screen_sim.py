@@ -1438,6 +1438,14 @@ def normalize_steps(steps):
             else:
                 ops.append({"op": "key", "key": str(keys)})
             produced = True
+        if step.get("garble"):
+            # Blank the emulated terminal, as a freshly (re)attached dtach
+            # client sees it; dst must repaint everything on SIGWINCH.
+            ops.append({"op": "garble"})
+            produced = True
+        if "signal" in step:
+            ops.append({"op": "signal", "name": str(step["signal"]).upper()})
+            produced = True
         if "wait_ms" in step:
             ops.append({"op": "wait", "ms": int(step["wait_ms"])})
             produced = True
@@ -1544,6 +1552,12 @@ def run_ops(sim: PtySim, ops):
         elif kind == "key":
             sim.send_key(op["key"])
             sim.pump(sim.after_ms)
+        elif kind == "garble":
+            sim.screen.reset()
+        elif kind == "signal":
+            name = op["name"] if op["name"].startswith("SIG") else "SIG" + op["name"]
+            if sim.pid and not sim.exited:
+                os.kill(sim.pid, getattr(signal, name))
         elif kind == "wait":
             sim.pump(op["ms"])
         elif kind == "wait_quiet":

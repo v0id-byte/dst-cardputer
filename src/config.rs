@@ -576,6 +576,9 @@ pub struct Config {
     pub hw_survey_done: bool,
     /// Show battery / network / proxy node on the status row (`tui.status_hw`).
     pub status_hw: bool,
+    /// Shell command played when dst needs the user while running detached in
+    /// the background (`tui.notify_sound`; empty = silent). See notify.rs.
+    pub notify_sound: String,
     pub disabled_tools: Vec<String>,
     pub tool_config: Vec<(String, Y)>,
     /// Steps (model requests) allowed in one turn. 0 = no limit.
@@ -644,6 +647,7 @@ impl Default for Config {
             tips_shown: false,
             hw_survey_done: false,
             status_hw: true,
+            notify_sound: crate::notify::DEFAULT_SOUND.to_string(),
             disabled_tools: Vec::new(),
             tool_config: Vec::new(),
             max_steps: 0,
@@ -773,6 +777,10 @@ impl Config {
             }
             if let Some(v) = tui.get("status_hw").and_then(|v| v.as_bool()) {
                 self.status_hw = v;
+            }
+            if let Some(v) = tui.get("notify_sound") {
+                // `notify_sound:` with no value (null) also means silent.
+                self.notify_sound = v.as_str().unwrap_or("").to_string();
             }
             if let Some(v) = tui.get("mode").and_then(|v| v.as_str()) {
                 self.creator = v.eq_ignore_ascii_case("creator");
@@ -947,6 +955,9 @@ impl Config {
         s.push_str(&format!("  tips_shown: {}\n", self.tips_shown));
         s.push_str(&format!("  hw_survey_done: {}\n", self.hw_survey_done));
         s.push_str(&format!("  status_hw: {}\n", self.status_hw));
+        if self.notify_sound != crate::notify::DEFAULT_SOUND {
+            s.push_str(&format!("  notify_sound: {}\n", yaml_quote(&self.notify_sound)));
+        }
         s.push_str(&format!(
             "  mode: {}\n",
             if self.creator { "creator" } else { "normal" }
@@ -1120,6 +1131,24 @@ mod tests {
         );
         let rows = doc.get("insert").unwrap().as_seq().unwrap();
         assert_eq!(rows[0].get("disabled").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn notify_sound_default_custom_and_off() {
+        let mut c = Config::default();
+        assert_eq!(c.notify_sound, crate::notify::DEFAULT_SOUND);
+        // The default is not written out, so a future default still applies.
+        assert!(!c.to_yaml().contains("notify_sound"));
+        c.apply(&parse_yaml("tui:\n  notify_sound: paplay /tmp/ding.wav\n"));
+        assert_eq!(c.notify_sound, "paplay /tmp/ding.wav");
+        let mut d = Config::default();
+        d.apply(&parse_yaml(&c.to_yaml()));
+        assert_eq!(d.notify_sound, "paplay /tmp/ding.wav");
+        c.apply(&parse_yaml("tui:\n  notify_sound: \"\"\n"));
+        assert_eq!(c.notify_sound, "");
+        let mut d = Config::default();
+        d.apply(&parse_yaml(&c.to_yaml()));
+        assert_eq!(d.notify_sound, "", "an explicit off survives a save");
     }
 
     #[test]

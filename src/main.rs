@@ -32,6 +32,7 @@ mod instructions;
 mod jobs;
 mod login;
 mod mcp;
+mod notify;
 mod perms;
 mod sandbox;
 mod session;
@@ -1159,6 +1160,10 @@ impl Scr {
         let result = loop {
             self.draw();
             let Some(ev) = self.read_key_event() else { continue };
+            // Holding Esc (the launcher's go-home gesture) must not answer.
+            if matches!(ev, KeyEvent::Esc) && !self.esc_is_tap() {
+                continue;
+            }
             let n_opts = self.approval.as_ref().map(|v| v.options.len()).unwrap_or(0);
             let body = self.approval.as_ref().map(|v| self.choice_body_rows(v)).unwrap_or(1);
             let Some(v) = self.approval.as_mut() else { break Choice::Cancel };
@@ -1743,6 +1748,75 @@ impl Scr {
         handled
     }
 
+    /// Clear the terminal and redraw the current screen from scratch.
+    fn full_repaint(&self) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(b"\x1b[0m\x1b[H\x1b[2J");
+        let _ = out.flush();
+        self.draw();
+    }
+
+    /// Serve a pending SIGWINCH repaint (one atomic swap per key poll, so
+    /// every screen's read loop picks it up without its own handling).
+    fn winch_check(&self) {
+        if take_winch_repaint() {
+            self.full_repaint();
+        }
+    }
+
+    /// SIGWINCH from a loop that owns the screen: adopt a changed terminal
+    /// size too, then repaint.
+    fn winch_resize(&mut self) {
+        if take_winch_resize() {
+            let (rows, cols) = term_size();
+            if (rows, cols) != (self.rows, self.cols) {
+                self.rows = rows;
+                self.cols = cols;
+                WINCH_REPAINT.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.winch_check();
+    }
+
+    /// A lone Esc just arrived: a real tap (true), or the start of the
+    /// launcher's hold-Esc-to-go-home auto-repeat (false; the burst is
+    /// drained)? Holding Esc must not cancel a running turn, a question or an
+    /// approval: dst keeps working in the background after the user leaves.
+    /// A tap costs up to 400 ms (longer than the keyboard's repeat delay);
+    /// a quick double tap still counts as a tap.
+    fn esc_is_tap(&self) -> bool {
+        match self.wait_byte(400) {
+            Some(0x1b) => match self.wait_byte(300) {
+                // Esc, then an arrow/function key sequence: a tap.
+                Some(b) if b == b'[' || b == b'O' => {
+                    self.push_back(&[0x1b, b]);
+                    true
+                }
+                // A third Esc right behind: auto-repeat. Swallow the burst.
+                Some(0x1b) => {
+                    while let Some(b) = self.wait_byte(400) {
+                        if b != 0x1b {
+                            self.push_back(&[b]);
+                            break;
+                        }
+                    }
+                    false
+                }
+                // A double tap.
+                Some(b) => {
+                    self.push_back(&[b]);
+                    true
+                }
+                None => true,
+            },
+            Some(b) => {
+                self.push_back(&[b]);
+                true
+            }
+            None => true,
+        }
+    }
+
     /// After a double Esc: is the key actually being held (auto-repeat)?
     /// Waits briefly for a third Esc; if one comes, drains the rest of the
     /// burst and returns true. Any other byte is put back.
@@ -1780,6 +1854,7 @@ impl Scr {
     /// Non-blocking key read. `poll_mode(true)` sets VMIN=0/VTIME=0 so this
     /// returns None immediately instead of waiting for a key.
     fn read_key_now(&self) -> Option<u8> {
+        self.winch_check();
         if let Some(b) = self.pop_pending() {
             return Some(b);
         }
@@ -1829,6 +1904,7 @@ impl Scr {
 
     /// Read one raw byte, waiting up to `tenths` tenths of a second.
     fn read_byte_timeout(&self, tenths: u8) -> Option<u8> {
+        self.winch_check();
         if let Some(b) = self.pop_pending() {
             return Some(b);
         }
@@ -2616,6 +2692,7 @@ impl Scr {
 
     fn edit(&mut self) -> Option<String> {
         loop {
+            self.winch_resize();
             self.draw();
             if self.qr.is_some() {
                 match self.read_key_timeout() {
@@ -3444,6 +3521,46 @@ fn raw_mode(on: bool) {
     }
 }
 
+// ------------------------------------------------------------------ SIGWINCH
+
+/// Set by the SIGWINCH handler; the next key read repaints the whole screen.
+static WINCH_REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by the SIGWINCH handler; the main loops re-query the terminal size.
+static WINCH_RESIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" {
+    // libc's `signal(2)`; std already links libc, so no crate is needed.
+    fn signal(signum: i32, handler: usize) -> usize;
+}
+
+/// SIGWINCH is 28 on Linux and on macOS.
+const SIGWINCH: i32 = 28;
+
+extern "C" fn on_winch(_sig: i32) {
+    // Only async-signal-safe work here: two atomic stores.
+    WINCH_REPAINT.store(true, std::sync::atomic::Ordering::SeqCst);
+    WINCH_RESIZE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Repaint on SIGWINCH. `dtach -r winch` sends it when a client (re)attaches
+/// to the background session; its terminal starts blank, so a diff-free full
+/// redraw is needed, not just the next incremental update.
+fn install_winch_handler() {
+    let handler: extern "C" fn(i32) = on_winch;
+    // SAFETY: installs a handler that only touches atomics.
+    unsafe {
+        signal(SIGWINCH, handler as usize);
+    }
+}
+
+fn take_winch_repaint() -> bool {
+    WINCH_REPAINT.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+fn take_winch_resize() -> bool {
+    WINCH_RESIZE.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 // ------------------------------------------------------------------ config
 
 const SYSTEM_PROMPT: &str = "\
@@ -3525,9 +3642,14 @@ before probing or writing code for this Cardputer Zero's hardware), call `skill`
 exact name before acting. Do not guess a skill's contents.
 - `ask_user`: ask the user structured multiple-choice questions on the panel (single-select \
 or `allow_multiple=true`; an 'Other...' custom text option is added automatically). Use it \
-ONLY when genuinely blocked on a user decision instead of listing choices in chat prose; \
-put a recommended option first with '(Recommended)' and keep prompts/labels concise for \
-the 53x12 screen.
+proactively: whenever a request is ambiguous, has several reasonable approaches, or needs \
+a preference or decision only the user can make (scope, naming, trade-offs, which file or \
+target), call `ask_user` instead of guessing or listing options in prose and waiting. \
+Picking from a list on the keyboard is much easier for the user than typing a reply. \
+Do not ask about things you can find out yourself with tools (read files, check the \
+system) or about trivial details with an obvious default. Put the recommended option \
+first with '(Recommended)'; keep prompts to 1-2 short lines and labels short (one row \
+of the 53-column panel); batch related questions into one call.
 
 PROGRESS ROW
 - Call state_report ONCE at the start of every step that runs tools (every assistant step \
@@ -3586,8 +3708,9 @@ ask first), `acceptEdits` (workspace edits run without asking), `plan`, `bypass`
 PLAN MODE
 - In plan mode only read-only tools run (`read_file`, `list_dir`, `glob`, `grep`, web \
 reads, read-only `bash`, `todo_write`, `ask_user`); edits and commands are refused. \
-Research the request, then call `exit_plan_mode` with a concise numbered Markdown plan \
-(steps, files to change, how you will verify). Approval switches the mode and you \
+Research the request, settle open decisions with `ask_user` (approach, scope, \
+preferences) rather than leaving them as questions in the plan, then call \
+`exit_plan_mode` with a concise numbered Markdown plan (steps, files to change, how you will verify). Approval switches the mode and you \
 continue implementing in the same turn; if the user keeps planning, revise the plan with \
 their feedback and call `exit_plan_mode` again. Never call it outside plan mode.
 
@@ -4334,6 +4457,7 @@ impl<'a> harness::Ui for TermUi<'a> {
 
     fn approve(&mut self, request: &crate::sandbox::Approval) -> crate::sandbox::Verdict {
         let view = approval_view(request);
+        crate::notify::need_user("approval");
         let choice = self.scr.run_choice(view);
         // read_key_event leaves VMIN=1; the turn's pump needs VMIN=0 again.
         poll_mode(true);
@@ -4352,6 +4476,7 @@ impl<'a> harness::Ui for TermUi<'a> {
     }
 
     fn review_plan(&mut self, plan: &str) -> crate::perms::PlanVerdict {
+        crate::notify::need_user("plan");
         let verdict = review_plan_screen(self.scr, plan);
         poll_mode(true);
         let note = match &verdict {
@@ -4375,6 +4500,7 @@ impl<'a> harness::Ui for TermUi<'a> {
         let mut answers: Vec<Option<crate::ask::AskAnswer>> = vec![None; total];
         let mut qi = 0usize;
         let mut cancelled = false;
+        crate::notify::need_user("ask");
 
         while qi < total {
             let q = &req.questions[qi];
@@ -4426,6 +4552,10 @@ impl<'a> harness::Ui for TermUi<'a> {
                 let Some(ev) = self.scr.read_key_event() else {
                     continue;
                 };
+                // Holding Esc (the launcher's go-home gesture) must not answer.
+                if matches!(ev, KeyEvent::Esc) && !self.scr.esc_is_tap() {
+                    continue;
+                }
                 if view.typing_custom {
                     match ev {
                         KeyEvent::Esc => {
@@ -4597,6 +4727,7 @@ impl<'a> harness::Ui for TermUi<'a> {
     }
 
     fn pump(&mut self) -> Action {
+        self.scr.winch_resize();
         if self.scr.voice_latch {
             if let Some(a) = self.settle_busy_tab() {
                 return a;
@@ -4688,6 +4819,10 @@ impl<'a> harness::Ui for TermUi<'a> {
                         poll_mode(true);
                         self.scr.draw();
                     }
+                }
+                KeyEvent::Esc if !self.scr.esc_is_tap() => {
+                    // Held Esc: the launcher's go-home gesture. The turn keeps
+                    // running in the background (dtach); the burst is drained.
                 }
                 KeyEvent::Esc => {
                     // Esc stops the whole turn at once: the driver abandons the
@@ -7896,6 +8031,10 @@ fn review_plan_screen(scr: &mut Scr, plan: &str) -> crate::perms::PlanVerdict {
     let verdict = loop {
         scr.draw();
         let Some(ev) = scr.read_key_event() else { continue };
+        // Holding Esc (the launcher's go-home gesture) must not answer.
+        if matches!(ev, KeyEvent::Esc) && !scr.esc_is_tap() {
+            continue;
+        }
         match ev {
             KeyEvent::Char(b'1') | KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
                 break PlanVerdict::ApproveAuto
@@ -8599,11 +8738,13 @@ start another one in a different terminal or tmux window"
     scr.voice_latch = config_rc.borrow().voice_latch;
     scr.creator = config_rc.borrow().creator;
     device::set_status_hw(config_rc.borrow().status_hw);
+    notify::set_sound(&config_rc.borrow().notify_sound);
     if scr.creator {
         scr.refresh_apps_count();
     }
     let mut session_path: Option<std::path::PathBuf> = None;
     raw_mode(true);
+    install_winch_handler();
     crate::apps::set_screen_available(true);
     crate::ask::set_screen_available(true);
 
@@ -8688,6 +8829,9 @@ start another one in a different terminal or tmux window"
     // `pending_line` holds an internal prompt (/init): no history entry, no
     // shortcut parsing.
     let mut pending_internal = false;
+    // A model turn ran since the prompt last waited for the user: back at the
+    // prompt, a detached background session plays the notification sound.
+    let mut turn_ran = false;
     loop {
         // A queued command is a human instruction: it must run before the
         // goal driver spends another autonomous round (DSH's driver waits for
@@ -8698,10 +8842,15 @@ start another one in a different terminal or tmux window"
         } else {
             match goal_seed.take() {
                 Some((prompt, label)) => (prompt, Some(label)),
-                None => match scr.edit() {
-                    Some(l) => (l, None),
-                    None => break,
-                },
+                None => {
+                    if std::mem::take(&mut turn_ran) {
+                        crate::notify::need_user("turn_end");
+                    }
+                    match scr.edit() {
+                        Some(l) => (l, None),
+                        None => break,
+                    }
+                }
             }
         };
         // Slash commands are human commands: they run here and never become a
@@ -9177,6 +9326,7 @@ start another one in a different terminal or tmux window"
                 ));
             }
             goal::set_in_round(false);
+            turn_ran = true;
             poll_mode(false);
             scr.busy = false;
             scr.live = None;

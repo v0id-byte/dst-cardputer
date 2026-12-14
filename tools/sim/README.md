@@ -198,7 +198,8 @@ python3 screen_sim.py --home /tmp/dst-home --out /tmp/shots \
 ```
 
 A step object is processed in this fixed order: `send` / `send_line`, `key`
-(string or list), `wait_ms` / `delay_ms`, `wait_quiet` / `wait_quiet_ms`,
+(string or list), `garble` (`true`: blank the emulated terminal, like a freshly
+attached dtach client), `signal` (e.g. `"WINCH"`, sent to dst), `wait_ms` / `delay_ms`, `wait_quiet` / `wait_quiet_ms`,
 `wait_stable` / `wait_stable_ms`, `wait_for`, then `snap` / `snaps` (list),
 then `watch` (`{"seconds":…, "interval_ms":…, "prefix":…}`). The dict-key order
 in the JSON file does not matter.

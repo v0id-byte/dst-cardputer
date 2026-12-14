@@ -1,0 +1,27 @@
+#!/bin/sh
+# Launcher entry for dst on the Cardputer Zero (APPLaunch, Terminal=true).
+#
+# dst runs inside a dtach session so it keeps working after the user goes back
+# to the home screen (holding Esc ends this client, not dst). Opening the app
+# again reattaches to the same session; dtach sends SIGWINCH and dst repaints.
+# While nobody is attached, dst plays `tui.notify_sound` when it needs the user.
+# Without dtach this is a plain foreground `dst`.
+
+DST_BIN=${DST_BIN:-/usr/local/bin/dst}
+[ -x "$DST_BIN" ] || DST_BIN=dst
+
+if command -v dtach >/dev/null 2>&1; then
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then
+        sock="$XDG_RUNTIME_DIR/dst.sock"
+    else
+        sock="/tmp/dst-$(id -u).sock"
+    fi
+    # dst reads this to know it may be running detached.
+    DST_DTACH_SOCK=$sock
+    export DST_DTACH_SOCK
+    # -A: attach, or create the session first. -E: no detach key (it would
+    # eat a byte dst uses). -z: no suspend key. -r winch: redraw by SIGWINCH.
+    exec dtach -A "$sock" -E -z -r winch "$DST_BIN"
+fi
+
+exec "$DST_BIN"

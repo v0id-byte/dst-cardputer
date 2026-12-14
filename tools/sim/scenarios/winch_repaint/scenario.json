@@ -1,0 +1,13 @@
+{
+ "steps": [
+  {"wait_for": {"text": "dst", "timeout_ms": 10000}},
+  {"send": "run the slow command"},
+  {"key": "Enter"},
+  {"wait_for": {"text": "sleep 4", "timeout_ms": 10000}, "snap": "busy_before"},
+  {"garble": true, "wait_ms": 150, "snap": "busy_garbled"},
+  {"signal": "WINCH", "wait_ms": 600, "snap": "busy_repainted"},
+  {"wait_for": {"text": "The slow command finished.", "timeout_ms": 20000}},
+  {"wait_stable": {"stable_ms": 700, "timeout_ms": 10000}, "snap": "idle_before"},
+  {"garble": true, "signal": "WINCH", "wait_ms": 600, "snap": "idle_repainted"}
+ ]
+}

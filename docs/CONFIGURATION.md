@@ -42,6 +42,7 @@ tui:
   auto_send_voice: true       # empty prompt: send on release; with text: insert as dictation
   hw_survey_done: false       # first run offered the hardware-info scan
   status_hw: true             # battery / network / proxy node on the status row (device only)
+  notify_sound: "aplay -q /usr/share/APPLaunch/share/audio/launch-wizard-notification.wav"  # "" = silent
   language: en                # en | zh | es | ja | de | it
   mode: normal                # normal | creator
 
@@ -119,6 +120,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | `tui.mode` | `normal` | `normal` or `creator` (see `docs/CREATOR.md`) |
 | `tui.tips_shown` | `false` | one-time first-run tips already shown |
 | `tui.status_hw` | `true` | right-aligned `86%+ W 日本Z07` on the idle status row: battery (`+` = charging), `W`/`E`/`WE`/`--` for Wi-Fi/Ethernet up, and the proxy node mihomo is using (`127.0.0.1:9090`; omitted when unreachable). Polled in a background thread every 20 s; hidden when there is no battery/net info (Mac, desktop) |
+| `tui.notify_sound` | `aplay -q /usr/share/APPLaunch/share/audio/launch-wizard-notification.wav` | shell command played when dst needs the user while it runs detached in the background (launcher app, `tools/cardputer/dst-app`): a turn finished and it is back at the prompt, an `ask_user` question, an approval prompt or a plan review opened. Only when `DST_DTACH_SOCK` is set and no dtach client is attached; started in its own process group with no output, failures logged to `~/.dst/logs/notify.log`. Empty string = silent. Only written to the file when it differs from the default |
 | `tui.hw_survey_done` | `false` | first run offered to scan the hardware into the `hardware-info` skill (set once, either answer) |
 | `voice.tts_voice` | `stella` | `stella` or `tide` |
 | `voice.base` | empty | separate HTTPS speech endpoint. When set, push-to-talk ASR is enabled on any `api.base`: the take is uploaded as a 16 kHz mono s16 WAV (`file`) to `{voice.base}/v1/audio/transcriptions` (a trailing `/v1` on the base is tolerated); the reply is `{"text": ...}`. ASR only: the `speak` TTS tool stays official-API-only. Non-HTTPS is refused |
@@ -293,7 +295,8 @@ device:
 | `DST_MOCK_SPEECH=1` | fakes the recorder/ASR and logs TTS instead of playing |
 | `DST_MOCK_ASR_TEXT` | transcript returned by the fake ASR |
 | `DST_MOCK_TTS_MS` | fake TTS playback duration |
-| `DST_BIN` | binary under test for `tools/sim` |
+| `DST_BIN` | binary under test for `tools/sim`; binary started by `tools/cardputer/dst-app` |
+| `DST_DTACH_SOCK` | set by `dst-app`: the dtach socket dst runs under (enables `tui.notify_sound`) |
 | `DST_LIVE_BASE`, `DST_LIVE_MODEL` | endpoint for `tools/sim/run_live.py` |
 
 ## Deployment variables (host side)

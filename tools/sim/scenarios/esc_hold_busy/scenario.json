@@ -1,0 +1,91 @@
+{
+ "steps": [
+  {
+   "wait_for": {
+    "text": "dst",
+    "timeout_ms": 10000
+   }
+  },
+  {
+   "send": "run the slow command"
+  },
+  {
+   "key": "Enter"
+  },
+  {
+   "wait_for": {
+    "text": "sleep 4",
+    "timeout_ms": 10000
+   }
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 250
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "key": "Esc",
+   "wait_ms": 33
+  },
+  {
+   "wait_ms": 900,
+   "snap": "after_hold"
+  },
+  {
+   "wait_for": {
+    "text": "The slow command finished.",
+    "timeout_ms": 20000
+   }
+  },
+  {
+   "wait_stable": {
+    "stable_ms": 700,
+    "timeout_ms": 10000
+   },
+   "snap": "done"
+  }
+ ]
+}

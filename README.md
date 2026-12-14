@@ -91,6 +91,7 @@ intelligence, and `curl` for the wire.
 - [Architecture](#architecture)
 - [Testing without the device](#testing-without-the-device)
 - [Deploying to the device](#deploying-to-the-device)
+  - [Launcher app and background mode](#launcher-app-and-background-mode)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
 - [License](#license)
@@ -584,7 +585,7 @@ sticky `fn` modifier and press `fn`+`F`/`X`/`Z`/`C` for up/down/left/right, and
 | --- | --- |
 | `Enter` | send |
 | `Shift+Enter` | steer the running turn at its next step (does not cancel it) |
-| `Esc` | stop the whole turn at once (and any playing speech); typed text becomes the next message; long-press leaves an app |
+| `Esc` | stop the whole turn at once (and any playing speech); typed text becomes the next message; long-press leaves an app. Holding Esc (the launcher's go-home gesture) does not stop a turn or answer a prompt |
 | `Tab` | hold to talk; during a turn it interrupts and starts recording immediately |
 | `Shift+Tab` | cycle the permission mode: default → acceptEdits → plan (→ bypass with `sandbox.mode: full`) |
 | `1`/`2`/`3` | answer an approval prompt (`Esc` = no); `y`/`n` also work |
@@ -760,6 +761,23 @@ Other overrides: `DST_CARGO_TARGET_DIR`, `DST_ZIG_CC`, `DST_JOBS`,
 `DST_BUILD_ONLY=1` / `DST_NO_RESTART=1` mirror the flags.
 `tools/deploy/fix-cpzterm-order.sh` repairs an early-boot ordering cycle
 (`Before=sysinit.target` deadlocks boot with `Resource deadlock avoided`).
+
+### Launcher app and background mode
+
+`tools/cardputer/` adds a **DeepSeek TUI** app (whale icon) to the APPLaunch
+home screen. On the
+device, from that directory: `sudo apt install dtach` (optional), then
+`sh install.sh` — it installs `dst-app` to `/usr/local/bin`, `dst.desktop` to
+`/usr/share/APPLaunch/applications` and the whale icon (`dst.png`, rendered
+from the splash art by `make_icon.py`) to `/usr/share/APPLaunch/share/images`.
+
+`dst-app` runs `dtach -A $XDG_RUNTIME_DIR/dst.sock -E -z -r winch dst`
+(`/tmp/dst-$UID.sock` without `XDG_RUNTIME_DIR`). Holding Esc to go home ends
+only the dtach client: dst keeps working (a held Esc never cancels a turn, a
+question or an approval), and opening the app again reattaches — dtach sends
+SIGWINCH and dst repaints the whole screen. While nobody is attached dst plays
+`tui.notify_sound` when it needs you (turn done, `ask_user`, approval). `/exit`
+ends the session. Without dtach, `dst-app` is a plain foreground `dst`.
 
 ---
 

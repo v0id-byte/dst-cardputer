@@ -307,9 +307,11 @@ pub fn tool_defs() -> Vec<ToolDef> {
     vec![ToolDef {
         name: "ask_user",
         description: "Ask the user one or more structured multiple-choice questions on the \
-device panel and wait for their selection. Use it ONLY when genuinely blocked on a user \
-decision (choosing an approach, clarifying ambiguous requirements, selecting options) \
-instead of listing choices in chat prose. Supports single-select and multi-select \
+device panel and wait for their selection. Use it proactively whenever a request is \
+ambiguous, has several reasonable approaches, or needs a preference/decision from the \
+user (choosing an approach, clarifying requirements, selecting options) instead of \
+guessing or listing choices in chat prose. Do not ask what you can find out yourself \
+with tools. Supports single-select and multi-select \
 (allow_multiple=true), and automatically includes an 'Other...' custom text option. \
 Only available in the interactive TUI.",
         params: vec![],

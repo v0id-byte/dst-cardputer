@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=DeepSeek TUI
+Exec=/usr/local/bin/dst-app
+Terminal=true
+Icon=share/images/dst.png
+Type=Application

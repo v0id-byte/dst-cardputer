@@ -261,6 +261,8 @@ def run_scenario(name, binary, timeout=None):
             # needed when a contact sheet is being produced.
             if not os.environ.get("DST_SCENARIO_PNG"):
                 cmd.append("--text-only")
+            # The raw pty stream, for checks on escape sequences.
+            cmd += ["--raw-log", os.path.join(phase_out, "raw.bin")]
             # DST_SIM_SCALE=2 renders 640x340 PNGs (3 = the 960x510 default),
             # used by make_demo_webp.py for a compact animated demo.
             if os.environ.get("DST_SIM_SCALE"):
@@ -416,6 +418,31 @@ def check_tool_timeout(screens, reqs, work):
     return checks
 
 
+def check_winch_repaint(screens, reqs, work):
+    """SIGWINCH (a dtach client reattaching) repaints the whole screen."""
+    def body(name):
+        return [l.rstrip() for l in screens.get(name, "").splitlines()]
+
+    busy_before, busy_after = body("busy_before"), body("busy_repainted")
+    idle_before, idle_after = body("idle_before"), body("idle_repainted")
+    try:
+        raw = open(os.path.join(work, "out", "raw.bin"), "rb").read()
+    except OSError:
+        raw = b""
+    # full_repaint() is the only writer of this exact clear sequence.
+    clears = raw.count(b"\x1b[0m\x1b[H\x1b[2J")
+    return [
+        (clears == 2, f"each SIGWINCH cleared the screen once ({clears} clears for 2 signals)"),
+        ("run the slow command" in "\n".join(busy_after),
+         "mid-turn SIGWINCH repaints the transcript"),
+        (busy_after[:-2] == busy_before[:-2],
+         "mid-turn repaint matches the screen before the blank (status rows aside)"),
+        (idle_after == idle_before, "idle SIGWINCH restores the identical screen"),
+        ("The slow command finished." in "\n".join(idle_after),
+         "the turn kept running through the signal"),
+    ]
+
+
 def check_esc_cancel(screens, reqs, work):
     cancelled = screens.get("cancelled", "")
     recovered = screens.get("recovered", "")
@@ -430,6 +457,19 @@ def check_esc_cancel(screens, reqs, work):
     checks.append((len(reqs) >= 2, "a fresh request was made after the cancel"))
     return checks
 
+
+
+def check_esc_hold_busy(screens, reqs, work):
+    """Holding Esc (the launcher's go-home gesture) during a turn keeps it running."""
+    after = screens.get("after_hold", "")
+    done = screens.get("done", "")
+    return [
+        ("cancelled" not in after and "cancelled" not in done,
+         "a held Esc burst does not cancel the running turn"),
+        ("The slow command finished." in done, "the turn ran to completion"),
+        (len(reqs) == 2, "the tool result went back to the model"),
+        ("Rewind to an earlier message" not in done, "no rewind picker opened"),
+    ]
 
 
 def check_esc_queue(screens, reqs, work):
@@ -2920,6 +2960,8 @@ CHECKS = {
     "tool_log_multi": check_tool_log_multi,
     "tool_order": check_tool_order,
     "tool_timeout": check_tool_timeout,
+    "winch_repaint": check_winch_repaint,
+    "esc_hold_busy": check_esc_hold_busy,
     "empty_states_zh": check_empty_states_zh,
     "esc_cancel": check_esc_cancel,
     "step_limit": check_step_limit,
