@@ -1226,10 +1226,10 @@ impl Scr {
                 }
                 KeyEvent::Up => v.sel = if v.sel == 0 { n_opts.saturating_sub(1) } else { v.sel - 1 },
                 KeyEvent::Down => v.sel = (v.sel + 1) % n_opts.max(1),
-                KeyEvent::PageUp => v.scroll = v.scroll.saturating_sub(body),
+                KeyEvent::PageUp => v.scroll = v.scroll.saturating_sub((body / 2).max(1)),
                 KeyEvent::PageDown => {
                     let max = v.detail.len().saturating_sub(body);
-                    v.scroll = (v.scroll + body).min(max);
+                    v.scroll = (v.scroll + (body / 2).max(1)).min(max);
                 }
                 KeyEvent::Home => v.scroll = 0,
                 KeyEvent::End => v.scroll = v.detail.len().saturating_sub(body),
@@ -2041,7 +2041,7 @@ impl Scr {
 
     /// Replay one page key as a screenful of arrow keys for list screens.
     fn queue_arrows(&self, final_byte: u8) {
-        let n = self.rows.saturating_sub(4).max(3);
+        let n = (self.rows.saturating_sub(4) / 2).max(1);
         let seq = [0x1b, b'[', final_byte];
         for _ in 0..n {
             self.push_back(&seq);
@@ -2820,12 +2820,12 @@ impl Scr {
                     continue;
                 }
                 KeyEvent::PageUp => {
-                    let page = self.body_rows().max(1);
+                    let page = (self.body_rows() / 2).max(1);
                     self.scroll_view(true, page);
                     continue;
                 }
                 KeyEvent::PageDown => {
-                    let page = self.body_rows().max(1);
+                    let page = (self.body_rows() / 2).max(1);
                     self.scroll_view(false, page);
                     continue;
                 }
@@ -4633,10 +4633,10 @@ impl<'a> harness::Ui for TermUi<'a> {
                         view.sel = (view.sel + 1) % total_rows;
                     }
                     KeyEvent::PageUp => {
-                        view.sel = view.sel.saturating_sub(4);
+                        view.sel = view.sel.saturating_sub(1);
                     }
                     KeyEvent::PageDown => {
-                        view.sel = (view.sel + 4).min(total_rows - 1);
+                        view.sel = (view.sel + 1).min(total_rows - 1);
                     }
                     KeyEvent::Left if qi > 0 => break StepNav::Back,
                     KeyEvent::Char(b' ') if q.allow_multiple => {
@@ -4939,12 +4939,12 @@ impl<'a> harness::Ui for TermUi<'a> {
                     changed = true;
                 }
                 KeyEvent::PageUp => {
-                    let page = self.scr.body_rows().max(1);
+                    let page = (self.scr.body_rows() / 2).max(1);
                     self.scr.scroll_view(true, page);
                     changed = true;
                 }
                 KeyEvent::PageDown => {
-                    let page = self.scr.body_rows().max(1);
+                    let page = (self.scr.body_rows() / 2).max(1);
                     self.scr.scroll_view(false, page);
                     changed = true;
                 }
@@ -8186,7 +8186,7 @@ fn pick(scr: &mut Scr, title: &str, items: Vec<MenuItem>, hint: &str, sel: usize
         return None;
     }
     let mut sel = sel.min(items.len() - 1);
-    let page = scr.rows.saturating_sub(3).max(1);
+    let page = (scr.rows.saturating_sub(3) / 2).max(1);
     loop {
         scr.menu = Some(Menu {
             title: title.to_string(),
