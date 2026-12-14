@@ -16,7 +16,7 @@ zero-dependency Rust binary, on a 320×170 handheld.**
 <img src="https://img.shields.io/badge/panel-320%C3%97170%20%C2%B7%2053%C3%9712%20cells-22d3ee?style=flat-square" alt="320x170 panel, 53x12 cells">
 <img src="https://img.shields.io/badge/UI%20languages-6-8b5cf6?style=flat-square" alt="6 UI languages">
 <img src="https://img.shields.io/badge/tests-108%20passing-2ea043?style=flat-square" alt="108 unit tests">
-<a href="https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer/actions/workflows/ci.yml"><img src="https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+<a href="https://github.com/v0id-byte/dst-cardputer/actions/workflows/ci.yml"><img src="https://github.com/v0id-byte/dst-cardputer/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
 <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs welcome"></a>
 
 <a href="#quick-start">Quick start</a> ·
@@ -29,6 +29,17 @@ zero-dependency Rust binary, on a 320×170 handheld.**
 <a href="#documentation">Documentation</a>
 
 </div>
+
+> **This is `dst-cardputer`**, a fork of
+> [MarsTechHAN/deepseek-harness-tui-cardputer](https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer)
+> published in the CardputerZero AppStore as **DeepSeek TUI**. It is an
+> unofficial client: DeepSeek Harness (DSH) is DeepSeek's product, and neither
+> this fork nor upstream is affiliated with DeepSeek or M5Stack. On top of
+> upstream it adds background mode from the launcher, Claude-Code-style
+> permissions/plan mode, `task` sub-agents, latched push-to-talk, device
+> hardware tools and a number of fixes. Updates ship through the AppStore
+> (`update.channel` defaults to `manual`). GPL-3.0, like upstream.
+
 
 ---
 
@@ -269,7 +280,7 @@ project) holds `allow`/`ask`/`deny` rules; deny wins, then ask, then allow:
 ```json
 {
   "permissions": {
-    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/soren/proj/**)"],
+    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/pi/proj/**)"],
     "ask":   ["bash(git push:*)"],
     "deny":  ["fetch(domain:example.com)", "bash(rm -rf:*)"],
     "defaultMode": "acceptEdits"

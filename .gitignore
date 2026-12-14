@@ -20,3 +20,4 @@ tools/sim/node_modules/
 *.swp
 *.swo
 *~
+build/

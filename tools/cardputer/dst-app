@@ -7,8 +7,12 @@
 # While nobody is attached, dst plays `tui.notify_sound` when it needs the user.
 # Without dtach this is a plain foreground `dst`.
 
-DST_BIN=${DST_BIN:-/usr/local/bin/dst}
-[ -x "$DST_BIN" ] || DST_BIN=dst
+# The dst next to this script (/usr/bin from the .deb, /usr/local/bin from
+# install.sh), unless DST_BIN says otherwise.
+if [ -z "${DST_BIN:-}" ]; then
+    DST_BIN=$(dirname "$0")/dst
+    [ -x "$DST_BIN" ] || DST_BIN=dst
+fi
 
 if command -v dtach >/dev/null 2>&1; then
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ] && [ -w "$XDG_RUNTIME_DIR" ]; then

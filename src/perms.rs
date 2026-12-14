@@ -930,12 +930,12 @@ mod tests {
         assert!(!glob_match("/a/*.rs", "/a/b/c.rs"));
         assert!(glob_match("/a/?.rs", "/a/x.rs"));
         assert!(!glob_match("/a/**", "/b/a"));
-        let s = store(&["edit_file(/home/soren/proj/**)"], &[], &["edit_file(/home/soren/proj/.env)"]);
+        let s = store(&["edit_file(/home/pi/proj/**)"], &[], &["edit_file(/home/pi/proj/.env)"]);
         let at = |p: &str| J::o(vec![("path", J::s(p))]);
-        assert_eq!(s.evaluate("edit_file", &at("/home/soren/proj/src/a.rs")).map(|x| x.0), Some(Kind::Allow));
-        assert_eq!(s.evaluate("write_file", &at("/home/soren/proj/x/../b.rs")).map(|x| x.0), Some(Kind::Allow));
-        assert_eq!(s.evaluate("edit_file", &at("/home/soren/proj/.env")).map(|x| x.0), Some(Kind::Deny));
-        assert_eq!(s.evaluate("edit_file", &at("/home/soren/other/a.rs")), None);
+        assert_eq!(s.evaluate("edit_file", &at("/home/pi/proj/src/a.rs")).map(|x| x.0), Some(Kind::Allow));
+        assert_eq!(s.evaluate("write_file", &at("/home/pi/proj/x/../b.rs")).map(|x| x.0), Some(Kind::Allow));
+        assert_eq!(s.evaluate("edit_file", &at("/home/pi/proj/.env")).map(|x| x.0), Some(Kind::Deny));
+        assert_eq!(s.evaluate("edit_file", &at("/home/pi/other/a.rs")), None);
         // A plain directory rule covers everything below it.
         let d = store(&["edit_file(/tmp/w)"], &[], &[]);
         assert_eq!(d.evaluate("edit_file", &at("/tmp/w/a/b")).map(|x| x.0), Some(Kind::Allow));

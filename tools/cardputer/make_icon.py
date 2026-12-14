@@ -1,6 +1,7 @@
 """Render the launcher icon from the splash BREACH frame in src/art.rs.
 
-Usage: python3 tools/cardputer/make_icon.py src/art.rs tools/cardputer/dst.png
+Usage: python3 tools/cardputer/make_icon.py src/art.rs OUT.png [SIZE]
+(SIZE defaults to 100, the launcher icon; the AppStore listing wants 256)
 (needs Pillow). The whale is the same cell art as the splash, drawn as
 panel-proportioned blocks in the splash cyan on a night-sea tile.
 """
@@ -62,6 +63,7 @@ for r, line in enumerate(rows):
         elif ch in "'." and r == 0:
             d.ellipse([x0 + 3, y0 + 8, x0 + 7, y0 + 12], fill=(170, 180, 200, 255))
 
-out = img.resize((100, 100), Image.LANCZOS)
+size = int(sys.argv[3]) if len(sys.argv) > 3 else 100
+out = img.resize((size, size), Image.LANCZOS)
 out.save(sys.argv[2])
 print(out.size, out.mode)

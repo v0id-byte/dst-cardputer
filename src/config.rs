@@ -621,7 +621,8 @@ pub struct Config {
     /// True once a usable API key has been provided.
     pub configured: bool,
     /// Self-update channel: `nightly` (rolling commit builds) or `stable`
-    /// (newest versioned release). Default `nightly`.
+    /// (newest versioned release), or `manual`. Default `manual`: the AppStore
+    /// package updates this build; the upstream channels would replace it.
     pub update_channel: String,
 }
 
@@ -669,7 +670,7 @@ impl Default for Config {
             sandbox_judge_max_tokens: 48,
             creator: false,
             configured: false,
-            update_channel: "nightly".into(),
+            update_channel: "manual".into(),
         }
     }
 }
@@ -1154,6 +1155,8 @@ mod tests {
     #[test]
     fn update_channel_manual_persists_and_disables_check() {
         let mut c = Config::default();
+        assert!(c.update_disabled(), "the AppStore build defaults to manual");
+        c.update_channel = "nightly".into();
         assert!(!c.update_disabled());
         c.update_channel = "manual".into();
         assert!(c.update_disabled());

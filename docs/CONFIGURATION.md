@@ -119,7 +119,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 | `tui.language` | `en` | UI language: `en`, `zh`, `es`, `ja`, `de`, `it` |
 | `tui.mode` | `normal` | `normal` or `creator` (see `docs/CREATOR.md`) |
 | `tui.tips_shown` | `false` | one-time first-run tips already shown |
-| `tui.status_hw` | `true` | right-aligned `86%+ W 日本Z07` on the idle status row: battery (`+` = charging), `W`/`E`/`WE`/`--` for Wi-Fi/Ethernet up, and the proxy node mihomo is using (`127.0.0.1:9090`; omitted when unreachable). Polled in a background thread every 20 s; hidden when there is no battery/net info (Mac, desktop) |
+| `tui.status_hw` | `true` | right-aligned `86%+ W JP-01` on the idle status row: battery (`+` = charging), `W`/`E`/`WE`/`--` for Wi-Fi/Ethernet up, and the proxy node mihomo is using (`127.0.0.1:9090`; omitted when unreachable). Polled in a background thread every 20 s; hidden when there is no battery/net info (Mac, desktop) |
 | `tui.notify_sound` | `aplay -q /usr/share/APPLaunch/share/audio/launch-wizard-notification.wav` | shell command played when dst needs the user while it runs detached in the background (launcher app, `tools/cardputer/dst-app`): a turn finished and it is back at the prompt, an `ask_user` question, an approval prompt or a plan review opened. Only when `DST_DTACH_SOCK` is set and no dtach client is attached; started in its own process group with no output, failures logged to `~/.dst/logs/notify.log`. Empty string = silent. Only written to the file when it differs from the default |
 | `tui.hw_survey_done` | `false` | first run offered to scan the hardware into the `hardware-info` skill (set once, either answer) |
 | `voice.tts_voice` | `stella` | `stella` or `tide` |
@@ -131,7 +131,7 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 
 | key | default | meaning |
 | --- | --- | --- |
-| `update.channel` | `nightly` | `nightly` = rolling build replaced on every commit to `main` (SHA-256 compared against the running binary); `stable` = newest `vX.Y.Z` release (version compared). On startup dst checks the channel in the background and asks `[Y]es/[N]o` when a newer build exists; `/update` checks and installs on demand, `/update stable|nightly` switches the channel (saved here). `manual` skips the startup check entirely (`/update` still works) — use it for a locally built fork, which the upstream channel would otherwise offer to "update" back to upstream. Downloads are SHA-256 verified, the binary is replaced atomically in place and dst re-execs itself. |
+| `update.channel` | `manual` | This build ships through the CardputerZero AppStore, which handles updates, so the default is `manual`. `nightly` = rolling build replaced on every commit to `main` (SHA-256 compared against the running binary); `stable` = newest `vX.Y.Z` release (version compared). On startup dst checks the channel in the background and asks `[Y]es/[N]o` when a newer build exists; `/update` checks and installs on demand, `/update stable|nightly` switches the channel (saved here). `manual` skips the startup check entirely (`/update` still works) — use it for a locally built fork, which the upstream channel would otherwise offer to "update" back to upstream. Downloads are SHA-256 verified, the binary is replaced atomically in place and dst re-execs itself. |
 
 ### Budgets
 
@@ -185,7 +185,7 @@ the file are kept) and, read-only, in `./.dst/settings.json` of the workspace:
 ```json
 {
   "permissions": {
-    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/soren/proj/**)"],
+    "allow": ["bash(git status:*)", "bash(ls:*)", "edit_file(/home/pi/proj/**)"],
     "ask":   ["bash(git push:*)"],
     "deny":  ["fetch(domain:example.com)", "bash(rm -rf:*)"],
     "defaultMode": "acceptEdits"
@@ -197,7 +197,7 @@ the file are kept) and, read-only, in `./.dst/settings.json` of the workspace:
 | --- | --- |
 | `bash(git status:*)` | a command whose words start with `git status` (`git statusx` does not match) |
 | `bash(make test)` | exactly that command; `*` anywhere is a wildcard |
-| `edit_file(/home/soren/proj/**)` | `write_file`/`edit_file` on paths under the glob (`**` crosses directories, `*` and `?` stay within one; `~/` works) |
+| `edit_file(/home/pi/proj/**)` | `write_file`/`edit_file` on paths under the glob (`**` crosses directories, `*` and `?` stay within one; `~/` works) |
 | `read_file(./docs)` | a path or anything below it (relative paths are against the workspace) |
 | `fetch(domain:github.com)` | URLs on that host or its subdomains |
 | `bash`, `mcp__server` | every call of the tool / of that MCP server |

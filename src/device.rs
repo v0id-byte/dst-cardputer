@@ -346,7 +346,7 @@ fn compute_status() -> Option<String> {
     }
 }
 
-/// Cached one-line hardware status (`86%+ W 日本Z07`). Never blocks: a stale
+/// Cached one-line hardware status (`86%+ W JP-01`). Never blocks: a stale
 /// cache triggers a background refresh and the previous text is returned.
 /// None when disabled, not yet computed, or nothing is available.
 pub fn status_text() -> Option<String> {
@@ -1637,16 +1637,16 @@ POWER_SUPPLY_TIME_TO_FULL_NOW=1620\nPOWER_SUPPLY_TYPE=Battery\n";
         let w = parse_wifi_active("no:other:30:2412 MHz\nyes:xianer927:70:5180 MHz\n").unwrap();
         assert_eq!(w, ("xianer927".to_string(), 70, "5180 MHz".to_string()));
         assert!(parse_wifi_active("no:a:1:2\n").is_none());
-        let ip = "1: lo    inet 127.0.0.1/8 scope host lo\n3: wlan0    inet 192.168.3.98/24 brd 192.168.3.255 scope global wlan0\n";
-        assert_eq!(parse_ip_o(ip), vec![("wlan0".to_string(), "192.168.3.98/24".to_string())]);
+        let ip = "1: lo    inet 127.0.0.1/8 scope host lo\n3: wlan0    inet 192.168.1.50/24 brd 192.168.1.255 scope global wlan0\n";
+        assert_eq!(parse_ip_o(ip), vec![("wlan0".to_string(), "192.168.1.50/24".to_string())]);
     }
 
     #[test]
     fn mihomo_json_and_names() {
         assert_eq!(parse_mihomo_now(r#"{"all":["a"],"now":"AUTO","type":"Selector"}"#).as_deref(), Some("AUTO"));
         assert_eq!(parse_mihomo_now(r#"{"name":"node","type":"Vless"}"#), None);
-        assert_eq!(short_node("\u{1F1EF}\u{1F1F5} 日本Z07 | IEPL", 10), "日本Z07");
-        assert_eq!(short_node("racknerd", 5), "rackn");
+        assert_eq!(short_node("\u{1F1EF}\u{1F1F5} JP-01 | IEPL", 10), "JP-01");
+        assert_eq!(short_node("node-alpha", 5), "node-");
         assert_eq!(pct_encode("AUTO"), "AUTO");
         assert_eq!(pct_encode("日"), "%E6%97%A5");
     }
