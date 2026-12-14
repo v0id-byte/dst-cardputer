@@ -17,16 +17,23 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 chmod 755 "$stage"   # mktemp makes it 0700; it becomes / in the archive
 
-install -d "$stage/DEBIAN" "$stage/usr/bin" \
+# The store only allows package-named files in /usr/bin, so dst and the
+# launcher wrapper live in /usr/lib/$pkg and /usr/bin/$pkg is a shim. The shim
+# execs the real path so the process is still named `dst` (the per-terminal
+# instance check matches on it).
+lib=/usr/lib/$pkg
+install -d "$stage/DEBIAN" "$stage/usr/bin" "$stage$lib" \
     "$stage/usr/share/APPLaunch/applications" "$stage/usr/share/APPLaunch/share/images" \
     "$stage/usr/share/doc/$pkg"
-install -m 755 "$bin" "$stage/usr/bin/dst"
-install -m 755 "$here/dst-app" "$stage/usr/bin/dst-app"
+install -m 755 "$bin" "$stage$lib/dst"
+install -m 755 "$here/dst-app" "$stage$lib/dst-app"
+printf '#!/bin/sh\nexec %s/dst "$@"\n' "$lib" > "$stage/usr/bin/$pkg"
+chmod 755 "$stage/usr/bin/$pkg"
 install -m 644 "$here/dst.png" "$stage/usr/share/APPLaunch/share/images/$pkg.png"
 cat > "$stage/usr/share/APPLaunch/applications/$pkg.desktop" <<DESK
 [Desktop Entry]
 Name=DeepSeek TUI
-Exec=/usr/bin/dst-app
+Exec=$lib/dst-app
 Terminal=true
 Icon=share/images/$pkg.png
 Type=Application

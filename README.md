@@ -775,7 +775,12 @@ Other overrides: `DST_CARGO_TARGET_DIR`, `DST_ZIG_CC`, `DST_JOBS`,
 
 ### Launcher app and background mode
 
-`tools/cardputer/` adds a **DeepSeek TUI** app (whale icon) to the APPLaunch
+**From the AppStore:** install **DeepSeek TUI** (package `dst-cardputer`).
+It puts dst and the launcher wrapper in `/usr/lib/dst-cardputer/`; from a
+shell run `dst-cardputer` (add `alias dst=dst-cardputer` if you like). Build
+the package yourself with `tools/cardputer/build-deb.sh <aarch64 dst>`.
+
+**By hand:** `tools/cardputer/` adds a **DeepSeek TUI** app (whale icon) to the APPLaunch
 home screen. On the
 device, from that directory: `sudo apt install dtach` (optional), then
 `sh install.sh` — it installs `dst-app` to `/usr/local/bin`, `dst.desktop` to
