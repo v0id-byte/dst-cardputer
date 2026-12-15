@@ -573,7 +573,17 @@ fn stream_once(
 
     loop {
         let mut settled: Option<Result<StreamOut, String>> = None;
+        // Handle a bounded batch per round: a fast stream must not keep the
+        // keyboard poll (`ui.pump()`) waiting behind an unbounded drain.
+        let batch_t0 = Instant::now();
+        let mut handled = 0u32;
+        let mut more = false;
         loop {
+            if handled >= 64 || (handled > 0 && batch_t0.elapsed().as_millis() >= 20) {
+                more = true;
+                break;
+            }
+            handled += 1;
             match chat.rx.try_recv() {
                 Ok(ApiEv::Reason(r)) => {
                     reason_chars += r.chars().count();
@@ -656,7 +666,9 @@ fn stream_once(
             return Err((o, true));
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(8));
+        if !more {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
     }
 }
 
@@ -957,6 +969,15 @@ pub fn run_turn(
 
         strip_attachments(msgs, user_idx, input, images);
         strip_tool_images(msgs, &mut pending_tool_images);
+
+        if out.finish == "length" {
+            // The output budget ran out (reasoning counts against it): say so
+            // instead of ending the step as if the model had finished.
+            ui.on(Ev::Note(crate::i18n::tf(
+                "ui_output_truncated",
+                &[&cfg.max_tokens.to_string()],
+            )));
+        }
 
         let text = out.text.trim().to_string();
         if !text.is_empty() {

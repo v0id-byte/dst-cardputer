@@ -200,8 +200,15 @@ pub fn spawn_chat_json(cfg: &Cfg, messages_json: &str, tools: &J) -> Result<Chat
         .args([
             "-sS",
             "-N",
+            // A long reasoning run is legitimate: bound the stream by
+            // inactivity (no bytes for 90 s), with a generous hard ceiling,
+            // instead of cutting every request at 5 minutes.
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "90",
             "--max-time",
-            "300",
+            "1800",
             "-H",
             &auth_header(cfg),
             "-H",
@@ -232,6 +239,9 @@ pub fn spawn_chat_json(cfg: &Cfg, messages_json: &str, tools: &J) -> Result<Chat
         let reader = BufReader::new(stdout);
         let mut out = StreamOut::default();
         let mut got_data = false;
+        // A stream is complete only if the provider said so ([DONE] or a
+        // finish_reason). Anything else (curl timeout, dropped link) is a cut.
+        let mut complete = false;
         // Keep the raw body: an API rejection arrives as JSON, not SSE, and
         // "no data from API" without the reason is useless for the user.
         let mut raw = String::new();
@@ -248,7 +258,11 @@ pub fn spawn_chat_json(cfg: &Cfg, messages_json: &str, tools: &J) -> Result<Chat
                 got_data = true;
             }
             if apply_line(&line, &mut out, &tx) {
+                complete = true;
                 break;
+            }
+            if !out.finish.is_empty() {
+                complete = true;
             }
         }
         let mut err = String::new();
@@ -277,6 +291,13 @@ pub fn spawn_chat_json(cfg: &Cfg, messages_json: &str, tools: &J) -> Result<Chat
                 "no data from API (check network / key)".into()
             };
             let _ = tx.send(ApiEv::Failed(msg));
+        } else if !complete {
+            // Data arrived but the stream ended without a finish marker:
+            // curl hit a timeout or the connection dropped. Report it (and let
+            // the retry logic act) instead of passing a half-finished
+            // reasoning/answer/tool call on as a normal completion.
+            let why = if err.is_empty() { "stream closed unexpectedly".to_string() } else { err };
+            let _ = tx.send(ApiEv::Failed(format!("stream closed unexpectedly: {why}")));
         } else {
             out.calls.retain(|c| !c.name.trim().is_empty());
             let _ = tx.send(ApiEv::Done(out));

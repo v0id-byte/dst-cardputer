@@ -83,6 +83,9 @@ pub struct Scr {
     busy_tab: Option<(std::time::Instant, std::time::Instant, u32)>,
     /// Swallow the rest of a Tab hold that was judged a screen lock.
     busy_tab_drain: Option<std::time::Instant>,
+    /// Last repaint caused by a streamed delta: deltas are drawn at most
+    /// ~15x/s so a fast stream cannot starve the keyboard poll.
+    stream_draw_at: Option<std::time::Instant>,
     /// Whether the prompt was empty when push-to-talk started. An empty prompt
     /// plus auto-send means hands-free send; with text in the prompt the take is
     /// inserted as dictation (append at the cursor, never overwrite, no send).
@@ -399,6 +402,7 @@ impl Scr {
             pending_rec: None,
             busy_tab: None,
             busy_tab_drain: None,
+            stream_draw_at: None,
             voice_start_empty: None,
             speech_ok: true,
             think_lines: Vec::new(),
@@ -4093,6 +4097,20 @@ struct TermUi<'a> {
 }
 
 impl<'a> TermUi<'a> {
+    /// Repaint for a streamed delta, at most every 66 ms. The state is already
+    /// updated; the next delta, the thinking ticker or the end-of-step event
+    /// paints whatever a skipped frame left out.
+    fn draw_stream(&mut self) {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.scr.stream_draw_at {
+            if now.duration_since(t).as_millis() < 66 {
+                return;
+            }
+        }
+        self.scr.stream_draw_at = Some(now);
+        self.scr.draw();
+    }
+
     fn reset_think(&mut self) {
         self.think_cur.clear();
         self.think_wrapped.clear();
@@ -4151,7 +4169,12 @@ impl<'a> TermUi<'a> {
         }
         let (first, last, n) = self.scr.busy_tab?;
         let window = LATCH_MAX_HOLD_MS + 500;
-        if now.duration_since(first).as_millis() >= window {
+        // `first` is when the byte was *read*, which lags the real key-down if
+        // the loop was busy (a burst of auto-repeat is then read at once). A
+        // held key repeats at least every ~25 ms, so the repeat count bounds
+        // the real hold time from below as well.
+        let held_est = (n as u128) * 25;
+        if now.duration_since(first).as_millis() >= window || held_est >= LATCH_MAX_HOLD_MS {
             self.scr.vlog("busy: tab held past the latch window - screen lock, take dropped");
             self.scr.busy_tab = None;
             self.scr.busy_tab_drain = Some(last);
@@ -4199,7 +4222,7 @@ impl<'a> harness::Ui for TermUi<'a> {
             Ev::Delta(d) => {
                 self.acc.push_str(&d);
                 self.scr.live = Some((2, tail_chars(&self.acc, 46)));
-                self.scr.draw();
+                self.draw_stream();
             }
             Ev::ThinkingDelta(t) => {
                 // Wrap incrementally: only the new characters are measured.
@@ -4224,7 +4247,7 @@ impl<'a> harness::Ui for TermUi<'a> {
                     self.think_cur.push(ch);
                 }
                 self.think_refresh();
-                self.scr.draw();
+                self.draw_stream();
             }
             Ev::Thinking { secs, chars } => {
                 const FRAMES: [char; 4] = ['|', '/', '-', '\\'];
