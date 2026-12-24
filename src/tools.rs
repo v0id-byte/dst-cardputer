@@ -125,8 +125,8 @@ fn parse_or_fail(body: &str, what: &str) -> Result<J, Fail> {
 fn post_json(path: &str, body: &str, what: &str) -> Result<J, Fail> {
     let url = endpoint(path)?;
     let cfg = cfg_get()?;
-    let out = Command::new("curl")
-        .args([
+    let mut curl = Command::new("curl");
+    curl.args([
             "-sS",
             "--max-time",
             "60",
@@ -139,12 +139,11 @@ fn post_json(path: &str, body: &str, what: &str) -> Result<J, Fail> {
             "--data-binary",
             body,
             &url,
-        ])
-        .output()
-        .map_err(|e| Fail::new(format!("curl: {e}")))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        ]);
+    let (_, out, _, _, err, _, _) = run_capped(curl, WEB_CAP)?;
+    let stdout = String::from_utf8_lossy(&out).to_string();
     if stdout.trim().is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let err = String::from_utf8_lossy(&err).trim().to_string();
         return Err(Fail::new(format!(
             "{what}: empty response{}",
             if err.is_empty() { String::new() } else { format!(" ({err})") }
@@ -771,8 +770,13 @@ fn read_capped<R: std::io::Read + Send + 'static>(
 const STREAM_CAP: usize = 64 * 1024;
 const STREAM_ERR_CAP: usize = 16 * 1024;
 
-/// Run a command with capped, concurrently drained stdout/stderr.
-fn run_capped(mut cmd: std::process::Command) -> Result<(Option<i32>, Vec<u8>, usize, bool, Vec<u8>, usize, bool), Fail> {
+/// Response cap for the curl-backed web tools.
+const WEB_CAP: usize = 8 * 1024 * 1024;
+
+/// Run a command with capped, concurrently drained stdout/stderr. It runs in
+/// its own process group, which is killed as soon as the call is cancelled.
+fn run_capped(mut cmd: std::process::Command, out_cap: usize) -> Result<(Option<i32>, Vec<u8>, usize, bool, Vec<u8>, usize, bool), Fail> {
+    crate::apps::own_process_group(&mut cmd);
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(std::process::Stdio::null());
@@ -781,11 +785,38 @@ fn run_capped(mut cmd: std::process::Command) -> Result<(Option<i32>, Vec<u8>, u
         .map_err(|e| Fail::new(format!("could not start command: {e}")))?;
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
-    let h_out = out_pipe.map(|p| read_capped(p, STREAM_CAP));
+    let h_out = out_pipe.map(|p| read_capped(p, out_cap));
     let h_err = err_pipe.map(|p| read_capped(p, STREAM_ERR_CAP));
-    let status = child
-        .wait()
-        .map_err(|e| Fail::new(format!("command wait failed: {e}")))?;
+    let pid = child.id();
+    let mut nap = 1u64;
+    let mut exited = None;
+    let status = loop {
+        if exited.is_none() {
+            exited = child
+                .try_wait()
+                .map_err(|e| Fail::new(format!("command wait failed: {e}")))?;
+        }
+        if let Some(st) = exited {
+            if h_out.as_ref().map_or(true, |h| h.is_finished())
+                && h_err.as_ref().map_or(true, |h| h.is_finished())
+            {
+                break st;
+            }
+        }
+        if crate::tool::cancelled() {
+            crate::apps::kill_group(pid, false);
+            let t0 = std::time::Instant::now();
+            while exited.is_none() && t0.elapsed().as_millis() < 500 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                exited = child.try_wait().ok().flatten();
+            }
+            crate::apps::kill_group(pid, true);
+            let _ = child.wait();
+            return Err(Fail::new("cancelled"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(nap));
+        nap = (nap * 2).min(20);
+    };
     let (stdout, out_total, out_trunc) = h_out
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
@@ -819,7 +850,7 @@ fn bash_exec(args: &J) -> Result<J, Fail> {
         c.current_dir(dir);
     }
     let (code, stdout, out_total, out_trunc, stderr, err_total, err_trunc) =
-        match run_capped(c) {
+        match run_capped(c, STREAM_CAP) {
             Ok(v) => v,
             Err(e) => {
                 // No coreutils `timeout`: run without an executor deadline.
@@ -831,7 +862,7 @@ fn bash_exec(args: &J) -> Result<J, Fail> {
                 if let Some(dir) = &cwd {
                     plain.current_dir(dir);
                 }
-                match run_capped(plain) {
+                match run_capped(plain, STREAM_CAP) {
                     Ok(v) => v,
                     Err(e) => return Err(e),
                 }
@@ -1059,7 +1090,7 @@ fn glob_exec(args: &J) -> Result<J, Fail> {
     let base = expand_tilde(&str_arg(args, "path").unwrap_or_else(|| ".".into()));
     let mut out: Vec<String> = Vec::new();
     fn walk(dir: &std::path::Path, base: &std::path::Path, pattern: &str, depth: usize, out: &mut Vec<String>) {
-        if depth > 6 || out.len() >= 400 { return; }
+        if depth > 6 || out.len() >= 400 || crate::tool::cancelled() { return; }
         let rd = match std::fs::read_dir(dir) { Ok(r) => r, Err(_) => return };
         for e in rd.flatten() {
             let p = e.path();
@@ -1111,7 +1142,7 @@ fn grep_exec(args: &J) -> Result<J, Fail> {
         c.arg(format!("--include={g}"));
     }
     c.args(["--", &pattern, &path]);
-    let (code, stdout, _total, out_trunc, _stderr, _, _) = run_capped(c)?;
+    let (code, stdout, _total, out_trunc, _stderr, _, _) = run_capped(c, STREAM_CAP)?;
     let mut text = String::from_utf8_lossy(&stdout).to_string();
     let mut truncated = out_trunc;
     if text.len() > 6000 {
@@ -1391,8 +1422,8 @@ fn ocr_exec(args: &J) -> Result<J, Fail> {
     }
     let url = endpoint("tools/ocr")?;
     let cfg = cfg_get()?;
-    let out = Command::new("curl")
-        .args([
+    let mut curl = Command::new("curl");
+    curl.args([
             "-sS",
             "--max-time",
             "300",
@@ -1403,14 +1434,13 @@ fn ocr_exec(args: &J) -> Result<J, Fail> {
             "--form",
             &format!("file=@{path}"),
             &url,
-        ])
-        .output()
-        .map_err(|e| Fail::new(format!("curl: {e}")))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        ]);
+    let (_, out, _, _, err, _, _) = run_capped(curl, WEB_CAP)?;
+    let stdout = String::from_utf8_lossy(&out).to_string();
     if stdout.trim().is_empty() {
         return Err(Fail::new(format!(
             "ocr: empty response ({})",
-            String::from_utf8_lossy(&out.stderr).trim()
+            String::from_utf8_lossy(&err).trim()
         )));
     }
     parse_or_fail(&stdout, "ocr")

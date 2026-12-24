@@ -11,7 +11,7 @@
 use crate::json::{parse, J};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 
 #[derive(Clone)]
 pub struct Cfg {
@@ -513,20 +513,29 @@ pub fn chat_stream_json<F: FnMut(&str)>(
     }
 }
 
+/// Blocking request that gives up (and kills curl) once `stop` returns true.
 pub fn chat_stream<F: FnMut(&str)>(
     cfg: &Cfg,
     messages: &J,
     tools: &J,
     mut on_delta: F,
+    stop: &dyn Fn() -> bool,
 ) -> Result<StreamOut, String> {
     let chat = spawn_chat(cfg, messages, tools)?;
     loop {
-        match chat.rx.recv() {
+        if stop() {
+            kill(chat.pid);
+            return Err("cancelled".into());
+        }
+        match chat.rx.recv_timeout(std::time::Duration::from_millis(50)) {
             Ok(ApiEv::Content(c)) => on_delta(&c),
             Ok(ApiEv::Reason(_)) => {}
             Ok(ApiEv::Done(o)) => return Ok(o),
             Ok(ApiEv::Failed(e)) => return Err(e),
-            Err(_) => return Err("stream closed unexpectedly".into()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("stream closed unexpectedly".into())
+            }
         }
     }
 }

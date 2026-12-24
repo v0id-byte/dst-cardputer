@@ -1,0 +1,302 @@
+{
+ "responses": [
+  {
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "p1",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "write part A of the shared build log and then stop",
+      "prompt": "BRIEF-A: append.",
+      "mode": "general"
+     }
+    },
+    {
+     "id": "p2",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "整理第二部分的构建日志并写入共享的日志文件",
+      "prompt": "BRIEF-B: append.",
+      "mode": "general"
+     }
+    },
+    {
+     "id": "p3",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "read the notes and report every number in them",
+      "prompt": "BRIEF-C: read ~/notes.txt.",
+      "mode": "explore"
+     }
+    },
+    {
+     "id": "p4",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "queued lookup",
+      "prompt": "BRIEF-D: look.",
+      "mode": "explore"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "match": "BRIEF-A",
+   "initial_delay_ms": 0,
+   "tool_calls": [
+    {
+     "id": "a1",
+     "name": "bash",
+     "arguments": {
+      "command": "echo A1 >> log.txt; sleep 0.7; echo A2 >> log.txt"
+     },
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "REPORT-A",
+   "finish_reason": "stop",
+   "initial_delay_ms": 3500,
+   "content_delay_ms": 5,
+   "match": "BRIEF-A"
+  },
+  {
+   "match": "BRIEF-B",
+   "initial_delay_ms": 0,
+   "tool_calls": [
+    {
+     "id": "b1",
+     "name": "bash",
+     "arguments": {
+      "command": "echo B1 >> log.txt; sleep 0.7; echo B2 >> log.txt"
+     },
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "REPORT-B",
+   "finish_reason": "stop",
+   "initial_delay_ms": 2500,
+   "content_delay_ms": 5,
+   "match": "BRIEF-B"
+  },
+  {
+   "match": "BRIEF-C",
+   "initial_delay_ms": 0,
+   "tool_calls": [
+    {
+     "id": "c1",
+     "name": "read_file",
+     "arguments": {
+      "path": "~/notes.txt"
+     },
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "REPORT-C",
+   "finish_reason": "stop",
+   "initial_delay_ms": 3000,
+   "content_delay_ms": 5,
+   "match": "BRIEF-C"
+  },
+  {
+   "content": "REPORT-D",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5,
+   "match": "BRIEF-D"
+  },
+  {
+   "content": "Main: all four are in.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5
+  },
+  {
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "q1",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "restart alpha",
+      "prompt": "BRIEF-E: restart alpha.",
+      "mode": "general"
+     }
+    },
+    {
+     "id": "q2",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "restart beta",
+      "prompt": "BRIEF-F: restart beta.",
+      "mode": "general"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "match": "BRIEF-E",
+   "initial_delay_ms": 0,
+   "tool_calls": [
+    {
+     "id": "e1",
+     "name": "bash",
+     "arguments": {
+      "command": "systemctl restart alpha",
+      "request_user_approval": true
+     },
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "REPORT-E",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5,
+   "match": "BRIEF-E"
+  },
+  {
+   "match": "BRIEF-F",
+   "initial_delay_ms": 400,
+   "tool_calls": [
+    {
+     "id": "f1",
+     "name": "bash",
+     "arguments": {
+      "command": "systemctl restart beta",
+      "request_user_approval": true
+     },
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "REPORT-F",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5,
+   "match": "BRIEF-F"
+  },
+  {
+   "content": "Main: both were refused.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5
+  },
+  {
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "r1",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "slow job 1",
+      "prompt": "BRIEF-S1: wait.",
+      "mode": "explore"
+     }
+    },
+    {
+     "id": "r2",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "slow job 2",
+      "prompt": "BRIEF-S2: wait.",
+      "mode": "explore"
+     }
+    },
+    {
+     "id": "r3",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "slow job 3",
+      "prompt": "BRIEF-S3: wait.",
+      "mode": "explore"
+     }
+    },
+    {
+     "id": "r4",
+     "name": "task",
+     "tool_chunk_chars": 200,
+     "tool_delay_ms": 5,
+     "arguments": {
+      "description": "slow job 4",
+      "prompt": "BRIEF-S4: wait.",
+      "mode": "explore"
+     }
+    }
+   ],
+   "finish_reason": "tool_calls"
+  },
+  {
+   "content": "This must never arrive.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 9000,
+   "content_delay_ms": 5,
+   "match": "BRIEF-S1"
+  },
+  {
+   "content": "This must never arrive.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 9000,
+   "content_delay_ms": 5,
+   "match": "BRIEF-S2"
+  },
+  {
+   "content": "This must never arrive.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 9000,
+   "content_delay_ms": 5,
+   "match": "BRIEF-S3"
+  },
+  {
+   "content": "This must never arrive.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 9000,
+   "content_delay_ms": 5,
+   "match": "BRIEF-S4"
+  },
+  {
+   "content": "Main: recovered.",
+   "finish_reason": "stop",
+   "initial_delay_ms": 0,
+   "content_delay_ms": 5
+  }
+ ]
+}

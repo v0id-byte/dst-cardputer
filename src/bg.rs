@@ -436,7 +436,7 @@ fn wait_exec(args: &J) -> Result<J, Fail> {
                 return Ok(status_value(job, true));
             }
         }
-        if std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline || crate::tool::cancelled() {
             let mut guard = jobs();
             let idx = guard.iter().position(|j| j.id == id).unwrap();
             refresh(&mut guard[idx]);

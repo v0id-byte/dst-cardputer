@@ -73,7 +73,7 @@ fn send(stdin: &mut ChildStdin, msg: &str) -> Result<(), String> {
 
 fn read_response(rx: &Receiver<String>, id: u64, timeout: Duration) -> Result<J, String> {
     let start = std::time::Instant::now();
-    while start.elapsed() < timeout {
+    while start.elapsed() < timeout && !crate::tool::cancelled() {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
                 let v = match parse(&line) {

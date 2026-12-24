@@ -1,0 +1,10 @@
+[package]
+name = "cardputer-mcp"
+version = "0.1.0"
+edition = "2021"
+
+# Own workspace: the dst crate at the repo root is unaffected.
+[workspace]
+
+[profile.release]
+strip = true

@@ -137,6 +137,8 @@ KEYMAP = {
     "CtrlL": b"\x0c",
     "CtrlO": b"\x0f",
     "CtrlQ": b"\x11",
+    "CtrlSpace": b"\x00",
+    "CtrlG": b"\x07",
     "CtrlU": b"\x15",
     "CtrlW": b"\x17",
 }

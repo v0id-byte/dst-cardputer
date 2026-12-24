@@ -104,34 +104,39 @@ def read_screens(out_dir):
 
 
 def start_update_mock(work):
-    """Serve a fake nightly release feed for the self-update scenarios.
+    """Serve a fake GitHub release and store index for self-update scenarios.
 
-    The updater compares the running binary's SHA-256 with the published
-    SHA256SUMS; a fake digest therefore means "update available". The fake
-    binary does not match that digest, so choosing to install fails at the
-    checksum step without touching the real dst binary.
+    GitHub has v9.9.9 with a checksum the served file does not match, so
+    choosing to install fails at verification without touching the real dst
+    binary. The store (under /store) only has an older package.
     """
     fake_sha = "0" * 64
-    sums = f"{fake_sha}  dst-linux-aarch64\n{fake_sha}  dst-linux-x86_64\n"
+    sums = "".join(f"{fake_sha}  {name}\n" for name in (
+        "dst-linux-aarch64", "dst-linux-x86_64", "dst-cardputer_9.9.9_arm64.deb"))
+    index = ("Package: dst-cardputer\nVersion: 0.0.1\nArchitecture: arm64\n"
+             f"Filename: pool/x.deb\nSHA256: {fake_sha}\n")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - http.server API
+            if self.path == "/releases/latest":
+                self.send_response(302)
+                self.send_header("Location", "/releases/tag/v9.9.9")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if self.path.endswith("/SHA256SUMS"):
                 body = sums.encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif "/dst-linux-" in self.path:
+            elif self.path.endswith("/Packages"):
+                body = index.encode()
+            elif "/dst-" in self.path or "/releases/tag/" in self.path:
                 body = b"fake-update-binary\n"
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
             else:
                 self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def log_message(self, *_args):
             pass
@@ -2663,15 +2668,15 @@ def check_update_command(screens, reqs, work):
     usage = screens.get("usage", "")
     cfg = read_file(os.path.join(work, "home", ".dst", "config.yml"))
     checks = []
-    checks.append(("update failed" in failed,
+    checks.append(("could not check" in failed,
                    "/update runs the check and reports an unreachable update source"))
-    checks.append(("update channel set to stable" in stable
-                   and "update failed" in stable,
-                   "/update <channel> switches the channel and checks it"))
-    checks.append(("channel: stable" in cfg,
-                   "the channel is persisted in config.yml for the next start"))
-    checks.append(("/update [nightly|stable]" in usage,
-                   "a bad channel argument prints the usage hint"))
+    checks.append(("automatic update check: manual" in stable
+                   and "could not check" in stable,
+                   "/update manual turns the automatic check off and still checks"))
+    checks.append(("check: manual" in cfg,
+                   "the setting is persisted in config.yml for the next start"))
+    checks.append(("/update [auto|manual]" in usage,
+                   "a bad argument prints the usage hint"))
     checks.append((len(reqs) == 0, "updating never spends a model request"))
     return checks
 
@@ -2683,8 +2688,8 @@ def check_update_offer(screens, reqs, work):
     declined = screens.get("declined", "")
     failed = screens.get("failed", "")
     checks = []
-    checks.append(("Update available" in offer and "nightly" in offer,
-                   "the startup background check offers the newer nightly build"))
+    checks.append(("Update available" in offer and "9.9.9 (GitHub)" in offer,
+                   "the startup background check offers the newer release"))
     checks.append(("update skipped" in declined,
                    "answering No dismisses the offer for this session"))
     checks.append(("checksum mismatch" in failed,
@@ -2702,8 +2707,8 @@ def check_update_offer(screens, reqs, work):
                    "a failed update leaves the running binary untouched"))
     checks.append((len(reqs) == 0, "the update flow spends no model request"))
     cfg = read_file(os.path.join(work, "home", ".dst", "config.yml"))
-    checks.append(("channel: nightly" in cfg,
-                   "declining or failing an update keeps the configured channel"))
+    checks.append(("check: manual" not in cfg,
+                   "declining or failing an update keeps the automatic check on"))
     return checks
 
 
@@ -2766,6 +2771,53 @@ def check_ask_user(screens, reqs, work):
                    "custom Other answer reaches the model"))
     checks.append(("Using Debug with Unit tests and Strip binary." in done,
                    "model continues and replies after user selections"))
+    return checks
+
+
+def check_ime(screens, reqs, work):
+    texts = "\n".join(message_texts(reqs))
+    results = "\n".join(str(r.get("content") or "") for r in request_tool_results(reqs))
+    last = lambda name: (screens.get(name, "").rstrip("\n").splitlines() or [""])[-1]
+    first_pick = lambda name: next(
+        (l.split("2")[0].strip() for l in screens.get(name, "").splitlines()
+         if l.startswith("1")), "")
+    habits = read_file(os.path.join(work, "home", ".dst", "ime_user.tsv"))
+    checks = []
+    checks.append((last("mode_on").startswith("\u4e2d"), "Ctrl+Space shows \u4e2d in place of the > prompt"))
+    checks.append(("ni'hao" in last("word") and first_pick("word") == "1\u4f60\u597d",
+                   "nihao is shown split and offers \u4f60\u597d first"))
+    checks.append(("ni" not in last("esc"), "Esc drops the composition"))
+    checks.append((first_pick("abbrev") == "1\u4f60\u597d", "nh offers \u4f60\u597d first"))
+    checks.append((first_pick("sentence") == "1\u5e2e\u6211\u4fee\u590d\u8fd9\u4e2a\u95ee\u9898",
+                   "a whole sentence is the first candidate"))
+    checks.append((first_pick("page2") not in ("", first_pick("sentence")), "PgDn turns the candidate page"))
+    checks.append(("\u4f60\u597d\uff0c\u5e2e\u6211\u4fee\u590d\u8fd9\u4e2a\u95ee\u9898\u3002Rust v1.2, ok" in texts,
+                   "full-width punctuation, a Latin word and a paste reach the model as meant"))
+    checks.append(("yun'xing" in last("busy") and first_pick("busy") == "1\u8fd0\u884c\u4e00\u4e0b\u6d4b\u8bd5",
+                   "typing works while a turn runs"))
+    checks.append(("yun" not in last("busy_esc") and "ancelled" not in screens.get("queued", ""),
+                   "Esc while composing does not stop the turn"))
+    checks.append(("\u628a\u65e5\u5fd7\u53d1\u7ed9\u6211" in screens.get("queued", "")
+                   and "\u628a\u65e5\u5fd7\u53d1\u7ed9\u6211" in texts, "the busy-time message is queued and sent"))
+    checks.append(("\u5148\u4e0d\u8981\u90e8\u7f72" in screens.get("feedback", ""), "candidates show in the approval feedback"))
+    checks.append(("\u5148\u4e0d\u8981\u90e8\u7f72" in results, "the Chinese feedback reaches the model"))
+    checks.append(("\u7528\u672c\u5730\u7684\u6570\u636e\u5e93" in screens.get("other", "")
+                   and "Which database?" in screens.get("other", ""), "candidates show in the Other field"))
+    checks.append(("Type answer" in screens.get("other_esc", ""), "Esc there leaves the field open"))
+    checks.append(("Other: \"\u7528\u672c\u5730\u7684\u6570\u636e\u5e93\"" in results,
+                   "the Chinese Other answer reaches the model"))
+    before, after = first_pick("habit_before"), first_pick("habit_after")
+    checks.append((before and before != after and first_pick("habit_mid") == after,
+                   f"a picked word moves to the front and stays there after a restart ({before} -> {after})"))
+    checks.append(("\u6709\u6ca1\u6709\u9519\u8bef\u7136\u540e\u628a" in first_pick("long")
+                   and "gai'hao" in last("long"),
+                   "a very long sentence shows its end and loses no letters"))
+    checks.append(("/rename ni'hao" in last("command"), "a command stays Latin, its title does not"))
+    checks.append(("ni'hao" in screens.get("search_typing", "") and "\u4f60\u597d" in screens.get("search", ""),
+                   "the /resume search takes Chinese"))
+    checks.append(("Chinese input off" in screens.get("mode_off", "") and last("english").startswith("> nihao"),
+                   "/ime switches back to plain typing"))
+    checks.append(("mode\ten" in habits and "\u4f60\u597d\tni hao" in habits, "habits and the mode are saved"))
     return checks
 
 
@@ -2835,17 +2887,17 @@ def check_subagent(screens, reqs, work):
     live = screens.get("live", "")
     done = screens.get("done", "")
     final = screens.get("general", "")
-    checks.append(("\u2387 find magic number \u00b7 1 tools" in live,
+    checks.append(("\u00bb find magic number \u00b7 1 tools" in live,
                    "live row shows the sub-agent label and tool count"))
-    checks.append(("\u2387 task: find magic number" in done
-                   and "\u2387 find magic number done (1 tools" in done,
+    checks.append(("\u00bb task: find magic number" in done
+                   and "\u00bb find magic number done (1 tools" in done,
                    "start and done lines are shown"))
     checks.append(("SECRET-INTERMEDIATE-LINE" not in done,
                    "sub-agent tool output stays out of the transcript"))
-    checks.append(("\u2387 restart foo done" in final and "Main: restart denied." in final,
+    checks.append(("\u00bb restart foo done" in final and "Main: restart denied." in final,
                    "second sub-agent settles and the main turn continues"))
     cancelled = screens.get("cancelled", "")
-    checks.append(("\u2387 slow survey cancelled" in cancelled
+    checks.append(("\u00bb slow survey cancelled" in cancelled
                    and "must never arrive" not in cancelled,
                    "Esc cancels a running sub-agent"))
     if len(main) >= 6:
@@ -2859,9 +2911,82 @@ def check_subagent(screens, reqs, work):
     return checks
 
 
+def check_subagent_parallel(screens, reqs, work):
+    """Several `task` calls in one step: overlap, cap, gate, prompts, Esc."""
+    log = [json.loads(line) for line in open(os.path.join(work, "requests.jsonl"),
+                                             encoding="utf-8")]
+
+    def first_user(body):
+        return next((str(m.get("content") or "") for m in body.get("messages") or []
+                     if m.get("role") == "user"), "")
+
+    def tool_results(body):
+        return [(m.get("tool_call_id"), str(m.get("content") or ""))
+                for m in body.get("messages") or [] if m.get("role") == "tool"]
+
+    def peak(prefixes):
+        """Most requests of these briefs in flight at once."""
+        live, best = set(), 0
+        for rec in log:
+            if rec["type"] == "request":
+                if first_user(rec["body"]).startswith(prefixes):
+                    live.add(rec["request"])
+                    best = max(best, len(live))
+            else:
+                live.discard(rec["request"])
+        return best
+
+    checks = []
+    n = peak(("BRIEF-A", "BRIEF-B", "BRIEF-C", "BRIEF-D"))
+    checks.append((n == 3, f"three sub-agent requests overlap, never four ({n})"))
+    main = [b for b in reqs if not first_user(b).startswith("BRIEF-")]
+    checks.append((len(main) == 6, f"6 main requests ({len(main)})"))
+    if len(main) >= 2:
+        got = tool_results(main[1])
+        want = [("p1", "REPORT-A"), ("p2", "REPORT-B"), ("p3", "REPORT-C"), ("p4", "REPORT-D")]
+        checks.append((got == want, f"reports return in model order ({got})"))
+    try:
+        lines = open(os.path.join(work, "log.txt"), encoding="utf-8").read().split()
+    except OSError:
+        lines = []
+    checks.append((lines in (["A1", "A2", "B1", "B2"], ["B1", "B2", "A1", "A2"]),
+                   f"mutating commands of two sub-agents do not interleave ({lines})"))
+    live = screens.get("live", "")
+    rows = [r for r in live.splitlines() if "tools \u00b7" in r]
+    checks.append((len(rows) == 3 and "+1 queued" in rows[-1],
+                   f"one live row per running sub-agent plus the queue ({rows})"))
+    checks.append((all("..." in r and "\u00b7 1 tools \u00b7" in r for r in rows),
+                   "long labels are shortened, their counters stay visible"))
+    ask1, ask2 = screens.get("ask1", ""), screens.get("ask2", "")
+    checks.append(("\u00bb restart alpha \u00b7 bash" in ask1 and "restart beta \u00b7 bash" not in ask1,
+                   "one approval prompt at a time, naming the sub-agent"))
+    checks.append(("\u00bb restart beta \u00b7 bash" in ask2, "the second prompt follows the first"))
+    denied = [r for b in reqs if first_user(b).startswith(("BRIEF-E", "BRIEF-F"))
+              for _, r in tool_results(b)]
+    checks.append((len(denied) == 2 and all("rejected by the user" in r for r in denied),
+                   f"both refusals reach their sub-agent ({denied})"))
+    panel = screens.get("log", "")
+    checks.append(("task/bash \u00b7 restart al" in panel and "task/bash \u00b7 restart be" in panel,
+                   "CtrlO entries name the sub-agent"))
+    cancelled = screens.get("cancelled", "")
+    checks.append((all(f"slow job {i} cancelled" in cancelled for i in (1, 2, 3)),
+                   "Esc cancels every running sub-agent"))
+    checks.append((not any(first_user(b).startswith("BRIEF-S4") for b in reqs),
+                   "a queued sub-agent never starts after Esc"))
+    got = tool_results(main[-1])[-4:] if main else []
+    checks.append(([i for i, _ in got] == ["r1", "r2", "r3", "r4"]
+                   and all("cancelled" in r for _, r in got),
+                   f"every cancelled call still has a result ({got})"))
+    checks.append(("Main: recovered." in screens.get("recovered", ""),
+                   "the next turn runs normally"))
+    return checks
+
+
 CHECKS = {
     "subagent": check_subagent,
+    "subagent_parallel": check_subagent_parallel,
     "ask_user": check_ask_user,
+    "ime": check_ime,
     "creator_app_flow": check_creator_app_flow,
     "esc_queue": check_esc_queue,
     "voice_interrupt_send": check_voice_interrupt_send,

@@ -86,8 +86,8 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "update",
         category: "cat_setup",
-        description: "check the update channel and install a newer dst build (nightly|stable)",
-        input_hint: Some("[nightly|stable]"),
+        description: "check GitHub and the AppStore for a newer dst and install it",
+        input_hint: Some("[auto|manual]"),
     },
     Command {
         name: "update-hwinfo",
@@ -136,6 +136,12 @@ pub const COMMANDS: &[Command] = &[
         category: "cat_core",
         description: "interactive configuration (options first)",
         input_hint: Some("[wizard]"),
+    },
+    Command {
+        name: "ime",
+        category: "cat_setup",
+        description: "Chinese pinyin input on/off (Ctrl+G)",
+        input_hint: None,
     },
     Command {
         name: "apps",
@@ -316,7 +322,7 @@ pub struct Outcome {
     /// Ask a one-off read-only subagent this side question (/btw <question>).
     pub btw: Option<String>,
     /// Check for a self-update; `Some(channel)` switches the channel first,
-    /// `Some("")` keeps the configured one (/update [nightly|stable]).
+    /// `Some("")` keeps the configured one (/update [auto|manual]).
     pub update: Option<String>,
 }
 
@@ -538,7 +544,8 @@ pub fn evaluate(input: &str, cfg: &mut Config, persist: bool) -> Option<Outcome>
         }
         "update" => {
             let arg = arg.trim().to_ascii_lowercase();
-            if !arg.is_empty() && crate::update::Channel::parse(&arg).is_none() {
+            // nightly/stable are accepted from habit and just check.
+            if !["", "auto", "manual", "nightly", "stable"].contains(&arg.as_str()) {
                 Outcome::many(vec![
                     (crate::i18n::t("cmd_update_usage").to_string(), KIND_ERR),
                     (crate::i18n::t("try_help").to_string(), KIND_DIM),

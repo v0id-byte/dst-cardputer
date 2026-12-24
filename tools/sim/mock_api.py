@@ -52,6 +52,12 @@ path, e.g. bad key or rate limit):
     {"http_error": {"code": 401, "message": "Authentication Fails",
                     "type": "authentication_error"}}
 
+Entries are consumed in order. When requests run concurrently (parallel `task`
+sub-agents) their arrival order is not fixed, so an entry may name its request:
+    {"match": "BRIEF-A", ...}
+It only answers a request whose FIRST user message contains that text (several
+such entries are used in order), and entries without `match` answer the rest.
+
 For exact control, an entry may instead carry explicit deltas:
     {"events": [
         {"type": "delay", "ms": 100},
@@ -291,19 +297,30 @@ class MockState:
                 build_events(entry)  # validate eagerly
         self.lock = threading.Lock()
         self.count = 0
+        self.used = set()   # indices of consumed script entries
         self.log_lock = threading.Lock()
 
-    def next_entry(self):
+    def next_entry(self, body=None):
+        """First unused entry whose `match` text is in the request's first user
+        message, else the first unused entry without a `match`."""
+        first_user = next((str(m.get("content") or "")
+                           for m in ((body or {}).get("messages") or [])
+                           if isinstance(m, dict) and m.get("role") == "user"), "")
         with self.lock:
-            idx = self.count
             self.count += 1
-        if idx < len(self.responses):
-            return idx, self.responses[idx], "script"
-        return None, None, "fallback"
+            free = [i for i in range(len(self.responses)) if i not in self.used]
+            pick = next((i for i in free if self.responses[i].get("match")
+                         and self.responses[i]["match"] in first_user), None)
+            if pick is None:
+                pick = next((i for i in free if not self.responses[i].get("match")), None)
+            if pick is None:
+                return None, None, "fallback"
+            self.used.add(pick)
+        return pick, self.responses[pick], "script"
 
     def remaining(self):
         with self.lock:
-            return max(0, len(self.responses) - self.count)
+            return len(self.responses) - len(self.used)
 
     def append_log(self, record):
         if not self.log_path:
@@ -450,7 +467,7 @@ class MockHandler(BaseHTTPRequestHandler):
         tools = body.get("tools") or []
         stream = bool(body.get("stream"))
         model = body.get("model") or (state.models[0].get("id") if state.models else "mock")
-        idx, entry, source = state.next_entry()
+        idx, entry, source = state.next_entry(body)
         use_auto = False
         if entry is None:
             entry = fallback_entry(state, body)

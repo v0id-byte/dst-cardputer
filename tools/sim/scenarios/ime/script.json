@@ -1,0 +1,9 @@
+{"responses": [
+ {"content": "Working slowly on it, one word at a time, so there is time to type.", "content_chunk_chars": 6, "content_delay_ms": 350,
+  "tool_calls": [{"id": "t1", "name": "bash", "arguments": {"command": "./deploy.sh"}}], "finish_reason": "tool_calls"},
+ {"content": "", "tool_calls": [{"id": "a1", "name": "ask_user", "arguments": {"title": "Database", "questions": [
+   {"id": "db", "prompt": "Which database?", "options": [{"id": "pg", "label": "PostgreSQL"}, {"id": "my", "label": "MySQL"}]}]}}],
+  "finish_reason": "tool_calls"},
+ {"content": "All noted.", "finish_reason": "stop"},
+ {"content": "All noted.", "finish_reason": "stop"}
+]}

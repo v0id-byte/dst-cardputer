@@ -29,7 +29,7 @@ api:
   fallback_models: [deepseek-flash]
 
 update:
-  channel: nightly            # nightly (rolling main builds) | stable (vX.Y.Z releases) | manual
+  check: auto                 # auto (check once per boot) | manual
 
 voice:
   tts_voice: stella           # stella | tide
@@ -131,14 +131,14 @@ Setting `key` clears `dsh_token`, so the newer credential is never shadowed.
 
 | key | default | meaning |
 | --- | --- | --- |
-| `update.channel` | `manual` | This build ships through the CardputerZero AppStore, which handles updates, so the default is `manual`. `nightly` = rolling build replaced on every commit to `main` (SHA-256 compared against the running binary); `stable` = newest `vX.Y.Z` release (version compared). On startup dst checks the channel in the background and asks `[Y]es/[N]o` when a newer build exists; `/update` checks and installs on demand, `/update stable|nightly` switches the channel (saved here). `manual` skips the startup check entirely (`/update` still works) — use it for a locally built fork, which the upstream channel would otherwise offer to "update" back to upstream. Downloads are SHA-256 verified, the binary is replaced atomically in place and dst re-execs itself. |
+| `update.check` | `auto` | `auto`: at the first start after each device boot, check this fork's GitHub releases and the store in the background and ask before installing a higher version. `manual`: only on `/update`. The old `update.channel` key is ignored (0.3.0 wrote `manual` by default). |
 
 ### Budgets
 
 | key | default | meaning |
 | --- | --- | --- |
 | `agent.max_steps` | `0` | steps per turn; `0` = unlimited |
-| `agent.subagents` | `true` | register the `task` tool: the model may delegate self-contained work to an in-process sub-agent (fresh context, at most 30 rounds, one at a time); only its final report (≤ 8 KB) enters the conversation and its tokens count as side usage. `false` removes the tool and its prompt section |
+| `agent.subagents` | `true` | register the `task` tool: the model may delegate self-contained work to an in-process sub-agent (fresh context, at most 30 rounds, up to 3 in parallel); only its final report (≤ 8 KB) enters the conversation and its tokens count as side usage. `false` removes the tool and its prompt section |
 | `goal.max_rounds` | `256` | goal continuation rounds; `0` = unlimited |
 | `goal.max_steps` | `0` | steps per goal round; `0` = unlimited |
 | `goal.judge` | `true` | model self-judges completion |
@@ -284,7 +284,8 @@ tools=artifact,bash,create_goal,...
 ## Environment and test hooks
 
 Self-update hooks: `DST_NO_UPDATE_CHECK=1` disables the startup check;
-`DST_UPDATE_BASE` points the updater at another mirror (tests); `DST_UPDATE_FORCE=1`
+`DST_UPDATE_BASE` replaces the GitHub repository URL (and, unless `DST_STORE_BASE`
+is set, looks for the store index under `$DST_UPDATE_BASE/store`), for tests; `DST_UPDATE_FORCE=1`
 enables `/update` in developer builds (which default to "update disabled").
 
 These exist for the simulator and the live walkthrough. None is set on the

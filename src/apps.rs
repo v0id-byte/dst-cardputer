@@ -693,7 +693,7 @@ fn read_capped(mut r: impl std::io::Read + Send + 'static) -> std::thread::JoinH
 /// Give the app its own process group so the platform can stop it *and* any
 /// helper it forked (`run.sh &`, a daemon): otherwise the leftovers keep the
 /// capture pipes open and the reader join below would block forever.
-fn own_process_group(cmd: &mut Command) {
+pub(crate) fn own_process_group(cmd: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -702,7 +702,7 @@ fn own_process_group(cmd: &mut Command) {
 }
 
 /// Signal the app's whole process group (negative pid).
-fn kill_group(pid: u32, force: bool) {
+pub(crate) fn kill_group(pid: u32, force: bool) {
     if pid == 0 {
         return;
     }
@@ -822,7 +822,7 @@ fn run_headless(
             Ok(None) => {}
             Err(_) => break,
         }
-        if started.elapsed() >= timeout {
+        if started.elapsed() >= timeout || crate::tool::cancelled() {
             timed_out = true;
             let _ = child.kill();
             let _ = child.wait();
@@ -833,6 +833,9 @@ fn run_headless(
     // Reap the group, then read the capture with a deadline: a daemonized
     // helper must not block app_test forever.
     kill_group(app_pid, false);
+    if crate::tool::cancelled() {
+        return Err("cancelled".to_string());
+    }
     let (stdout, stdout_bytes) = out_thread
         .and_then(|h| join_deadline(h, 2_000))
         .unwrap_or((Vec::new(), 0));

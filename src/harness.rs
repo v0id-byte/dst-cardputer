@@ -3,7 +3,7 @@
 //! A **step** is one model request plus the tools it calls. A **turn** is zero
 //! or more steps. Event order is DSH's, minus the seams that do not exist on a
 //! 512 MB single-user device (no sandbox, no approval; `task` sub-agents run
-//! in-process, see subagent.rs):
+//! in-process on worker threads, see subagent.rs):
 //!
 //! ```text
 //! turn/start
@@ -51,6 +51,19 @@ pub struct RunOpts {
     pub fallbacks: Vec<String>,
     /// Update the main conversation's context-pressure ring (`false` for `/btw`).
     pub update_context: bool,
+    /// Set for `task` sub-agents: the bounds of one that may run beside others.
+    pub sub: Option<SubLimits>,
+}
+
+/// Bounds of one sub-agent turn.
+#[derive(Clone)]
+pub struct SubLimits {
+    /// Shared by the sub-agents of one group: one mutating call at a time.
+    pub gate: tool::Gate,
+    /// Tool calls this sub-agent may run at once.
+    pub max_tools: usize,
+    /// Byte cap on its private history.
+    pub history_bytes: usize,
 }
 
 impl Default for RunOpts {
@@ -67,6 +80,7 @@ impl Default for RunOpts {
             retries: 0,
             fallbacks: Vec::new(),
             update_context: true,
+            sub: None,
         }
     }
 }
@@ -85,6 +99,7 @@ impl RunOpts {
             retries: c.api_retries,
             fallbacks: c.api_fallbacks.clone(),
             update_context: true,
+            sub: None,
         }
     }
 }
@@ -152,11 +167,13 @@ pub enum Ev {
     CompactingDone { ok: bool, note: String },
     /// The agent asked to take over the screen with a fixed-size paginated panel.
     Artifact(J),
-    /// A `task` sub-agent is running: live status for the progress line.
-    SubAgent { label: String, tools: u32, secs: f32 },
-    /// One tool call a sub-agent finished (for the CtrlO log, not the
-    /// transcript: the main history never sees it).
+    /// `task` sub-agents are running: live status, one entry each in model
+    /// order. `queued` more wait for a free slot.
+    SubAgents { agents: Vec<SubStatus>, queued: usize },
+    /// One tool call the sub-agent `agent` finished (for the CtrlO log, not
+    /// the transcript: the main history never sees it).
     SubTool {
+        agent: String,
         name: String,
         args: String,
         content: String,
@@ -178,6 +195,13 @@ pub enum Ev {
     Hint(String),
     StepEnd(u32),
     TurnEnd { steps: u32 },
+}
+
+/// Live state of one running `task` sub-agent.
+pub struct SubStatus {
+    pub label: String,
+    pub tools: u32,
+    pub secs: f32,
 }
 
 /// Everything the driver needs from the front end.
@@ -246,6 +270,7 @@ struct UiHost<'a> {
     ui: &'a mut dyn Ui,
     api: Cfg,
     sandbox: crate::sandbox::Settings,
+    sub: Option<SubLimits>,
 }
 
 impl<'a> tool::ToolHost for UiHost<'a> {
@@ -288,8 +313,18 @@ impl<'a> tool::ToolHost for UiHost<'a> {
     fn tick(&mut self, name: &str, secs: f32) {
         self.ui.on(Ev::ToolTick { name: name.to_string(), secs });
     }
+    fn gate(&self) -> Option<tool::Gate> {
+        self.sub.as_ref().map(|s| s.gate.clone())
+    }
+    fn max_tools(&self) -> usize {
+        self.sub.as_ref().map_or(tool::MAX_CONCURRENT_TOOLS, |s| s.max_tools)
+    }
     fn allow(&mut self, name: &str, args: &J) -> Result<(), String> {
         use crate::perms::{PermMode, PlanVerdict};
+        // A sub-agent can be interrupted between two calls of one batch.
+        if self.ui.interrupted() {
+            return Err("cancelled: the user interrupted the turn".to_string());
+        }
         let mode = self
             .ui
             .perm_mode()
@@ -331,6 +366,9 @@ revise the plan with this feedback, then call exit_plan_mode again.",
         impl crate::sandbox::Confirmer for UiConfirmer<'_> {
             fn confirm(&mut self, request: &crate::sandbox::Approval) -> crate::sandbox::Verdict {
                 self.ui.approve(request)
+            }
+            fn cancelled(&self) -> bool {
+                self.ui.interrupted()
             }
         }
         let mut confirmer = UiConfirmer { ui: &mut *self.ui };
@@ -725,16 +763,17 @@ fn approx_bytes(msgs: &[J]) -> usize {
 }
 
 /// Drop the oldest messages until the history fits in half the hard cap (so it
-/// does not retrigger on every step). The system prompt stays, and the tail
-/// never starts with an orphan tool result.
-fn hard_trim(msgs: &mut Vec<J>) -> bool {
-    if msgs.len() <= 3 || approx_bytes(msgs) <= MAX_HISTORY_BYTES {
-        return false;
+/// does not retrigger on every step). The first `keep` messages (the system
+/// prompt, for a sub-agent also its brief) stay, and the tail never starts
+/// with an orphan tool result. Returns how many messages were dropped.
+fn hard_trim(msgs: &mut Vec<J>, cap: usize, keep: usize) -> usize {
+    if msgs.len() <= keep + 2 || approx_bytes(msgs) <= cap {
+        return 0;
     }
-    let target = MAX_HISTORY_BYTES / 2;
+    let target = cap / 2;
     let mut start = msgs.len();
     let mut tail = 0usize;
-    while start > 1 {
+    while start > keep {
         let add = msg_weight(&msgs[start - 1]);
         if tail + add > target {
             break;
@@ -750,17 +789,17 @@ fn hard_trim(msgs: &mut Vec<J>) -> bool {
             break;
         }
     }
-    if start <= 1 {
-        return false;
+    if start <= keep {
+        return 0;
     }
-    msgs.drain(1..start);
-    true
+    msgs.drain(keep..start);
+    start - keep
 }
 
 /// Execute one batch of tool calls. `task` calls are not ordinary tool bodies:
-/// they run a whole sub-agent turn on this thread (it needs the model config,
-/// the registry and the UI for Esc and approvals), one at a time, in model
-/// order between the plain segments around them.
+/// each runs a whole sub-agent turn (it needs the model config, the registry
+/// and the UI for Esc and approvals). Consecutive ones run side by side as one
+/// group, in model order between the plain segments around them.
 fn run_calls(
     cfg: &Cfg,
     opts: &RunOpts,
@@ -790,8 +829,9 @@ fn run_calls(
             break;
         }
         if is_task(&calls[i]) {
-            out.push(crate::subagent::run_call(cfg, opts, reg, &calls[i], ui));
-            i += 1;
+            let n = calls[i..].iter().take_while(|c| is_task(c)).count();
+            out.extend(crate::subagent::run_group(cfg, opts, reg, &calls[i..i + n], ui));
+            i += n;
             continue;
         }
         let end = calls[i..]
@@ -803,6 +843,7 @@ fn run_calls(
             ui: &mut *ui,
             api: cfg.clone(),
             sandbox: opts.sandbox.clone(),
+            sub: opts.sub.clone(),
         };
         out.extend(tool::run_batch_with(reg, &calls[i..end], opts.tool_timeout_ms, &mut host));
         i = end;
@@ -858,7 +899,18 @@ pub fn run_turn(
 
         // Hard ceiling before compaction runs: even with compaction disabled
         // or failing, the process must stay bounded on a 446 MB device.
-        if hard_trim(msgs) {
+        let (cap, keep) = match &opts.sub {
+            Some(s) => (s.history_bytes, 2),
+            None => (MAX_HISTORY_BYTES, 1),
+        };
+        let dropped = hard_trim(msgs, cap, keep);
+        if dropped > 0 {
+            // The image results still owed a rewrite moved with the tail.
+            pending_tool_images.retain_mut(|(idx, _)| {
+                let kept = *idx >= keep + dropped;
+                *idx = idx.saturating_sub(dropped);
+                kept
+            });
             ui.on(Ev::Info(crate::i18n::t("ui_history_trimmed").to_string()));
         }
 
@@ -922,7 +974,17 @@ pub fn run_turn(
                             &active.model,
                         ],
                     )));
-                    std::thread::sleep(retry_backoff(attempt));
+                    // Esc must not wait for the backoff.
+                    let until = Instant::now() + retry_backoff(attempt);
+                    let mut stopped = false;
+                    while !stopped && Instant::now() < until {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        stopped = ui.pump() == Action::Cancel;
+                    }
+                    if stopped {
+                        ui.on(Ev::Info(crate::i18n::t("ui_cancelled").to_string()));
+                        break Err((partial, true));
+                    }
                 }
                 Err((partial, was_cancelled)) => break Err((partial, was_cancelled)),
             }
@@ -1182,5 +1244,22 @@ mod tests {
         assert_eq!(actionable_hint("curl: connection timed out"), Some("err_hint_network"));
         assert_eq!(actionable_hint("stream closed unexpectedly"), Some("err_hint_network"));
         assert!(actionable_hint("bad request: invalid tool").is_none());
+    }
+
+    #[test]
+    fn a_sub_agent_history_is_bounded_and_keeps_its_brief() {
+        let mut msgs = vec![msg("system", "sys"), msg("user", "brief")];
+        for i in 0..40 {
+            msgs.push(msg("assistant", &format!("a{i}")));
+            msgs.push(msg("tool", &"x".repeat(1000)));
+        }
+        let before = msgs.len();
+        let dropped = hard_trim(&mut msgs, 20_000, 2);
+        assert_eq!(msgs.len(), before - dropped);
+        assert!(dropped > 0 && approx_bytes(&msgs) <= 11_000);
+        let text = |m: &J| m.get("content").and_then(|c| c.as_str()).unwrap().to_string();
+        assert_eq!((text(&msgs[0]), text(&msgs[1])), ("sys".into(), "brief".into()));
+        assert_eq!(msgs[2].get("role").and_then(|r| r.as_str()), Some("assistant"));
+        assert_eq!(hard_trim(&mut msgs, 20_000, 2), 0);
     }
 }

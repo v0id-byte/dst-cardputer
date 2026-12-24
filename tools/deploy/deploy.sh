@@ -24,7 +24,7 @@
 #   DST_NO_RESTART=1    same as --no-restart
 #   DST_BUILD_ONLY=1    same as --build-only
 #   DST_CARGO_TARGET_DIR  staging dir (default /tmp/aarch64-zbuild)
-#   DST_ZIG_CC          linker wrapper (default /tmp/zigcc/zig-cc)
+#   DST_ZIG_CC          linker wrapper (default tools/deploy/zig-cc)
 #   DST_JOBS            cargo jobs (default 1; LTO + codegen-units=1 is serial)
 #   DST_REMOTE_TMP      upload path (default /tmp/dst.new)
 #   DST_REMOTE_BIN      install path (default /usr/local/bin/dst)
@@ -34,7 +34,7 @@
 # Host prerequisites - the script only detects them and prints the fix, it
 # never installs software:
 #   rustup target add aarch64-unknown-linux-gnu
-#   brew install zig            # provides the aarch64 linker, wrapper in /tmp
+#   brew install zig            # provides the aarch64 linker (tools/deploy/zig-cc)
 #   brew install sshpass        # only needed for DST_SSH_PASSWORD
 #
 # Safe device diagnostics that do not take over the panel (they print and
@@ -77,7 +77,7 @@ TARGET=${1:-$DEFAULT_TARGET}
 REMOTE_SOURCE_DIR=${2:-}
 
 CARGO_TARGET_DIR=${DST_CARGO_TARGET_DIR:-/tmp/aarch64-zbuild}
-ZIG_CC=${DST_ZIG_CC:-/tmp/zigcc/zig-cc}
+ZIG_CC=${DST_ZIG_CC:-$HERE/tools/deploy/zig-cc}
 REMOTE_TMP=${DST_REMOTE_TMP:-/tmp/dst.new}
 REMOTE_BIN=${DST_REMOTE_BIN:-/usr/local/bin/dst}
 SERVICE=${DST_SERVICE:-cpzterm.service}
@@ -114,19 +114,9 @@ say "   target $RUST_TARGET: installed"
 
 # The cross linker is zig's clang driver behind a tiny wrapper (zig knows the
 # aarch64-linux-gnu sysroot, so no homebrew cross toolchain is needed).
-if [ ! -x "$ZIG_CC" ]; then
-    ZIG=${DST_ZIG:-$(command -v zig 2>/dev/null || true)}
-    [ -n "$ZIG" ] || die "no aarch64 linker: $ZIG_CC is missing and zig is not on PATH; install it with: brew install zig"
-    [ -x "$ZIG" ] || die "DST_ZIG=$ZIG is not an executable file; install zig with: brew install zig"
-    say "   creating linker wrapper $ZIG_CC -> $ZIG"
-    mkdir -p "$(dirname "$ZIG_CC")" || \
-        die "cannot create the linker wrapper directory $(dirname "$ZIG_CC")"
-    {
-        printf '#!/bin/sh\n'
-        printf '# zig acting as a C compiler/driver for %s\n' "$RUST_TARGET"
-        printf 'exec %s cc -target aarch64-linux-gnu "$@"\n' "$ZIG"
-    } > "$ZIG_CC" || die "cannot write the linker wrapper $ZIG_CC"
-    chmod +x "$ZIG_CC"
+if [ -z "${DST_ZIG_CC:-}" ]; then
+    command -v "${DST_ZIG:-zig}" >/dev/null 2>&1 || \
+        die "zig not found; install it with: brew install zig"
 fi
 [ -x "$ZIG_CC" ] || die "$ZIG_CC is not executable; install zig with: brew install zig"
 LINKER_INFO=$("$ZIG_CC" --version 2>/dev/null | head -1 || true)

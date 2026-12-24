@@ -28,6 +28,7 @@ mod goal;
 mod harness;
 mod hwinfo;
 mod i18n;
+mod ime;
 mod instructions;
 mod jobs;
 mod login;
@@ -191,6 +192,12 @@ pub struct Scr {
     /// Draft preserved while browsing history.
     hist_draft: String,
     on_tick: Option<Box<dyn FnMut(&mut Scr)>>,
+    /// Built-in pinyin input, shared by every text field.
+    ime: ime::Ime,
+    /// The prompt asks for a setting (URL, key, number): no pinyin.
+    ime_off: bool,
+    /// Bracketed paste as last sent to the terminal (on in Chinese mode).
+    paste_mode: std::cell::Cell<bool>,
 }
 
 /// Characters of one tool result kept for the CtrlO viewer.
@@ -232,6 +239,95 @@ enum Choice {
     Cancel,
 }
 
+/// Wrapped rows of the question screen: `pinned` never moves, `doc` scrolls in
+/// a window `body` rows tall, `blocks[i]` is option i's row range in `doc`
+/// (the last block is "Other...").
+struct AskLayout {
+    pinned: Vec<(String, &'static str)>,
+    doc: Vec<(String, &'static str)>,
+    blocks: Vec<(usize, usize)>,
+    body: usize,
+}
+
+/// Up/Down on the question screen: first reveal what is still hidden of the
+/// highlighted option (or of a long prompt above the first one), then move.
+fn ask_move(layout: &AskLayout, sel: usize, scroll: usize, down: bool) -> (usize, usize) {
+    let n = layout.blocks.len();
+    let body = layout.body;
+    let max = layout.doc.len().saturating_sub(body);
+    let (start, end) = layout.blocks[sel];
+    if down && end > scroll + body {
+        return (sel, (scroll + 1).min(max));
+    }
+    if !down && scroll > 0 && (start < scroll || sel == 0) {
+        return (sel, scroll - 1);
+    }
+    let next = if down { (sel + 1) % n } else { (sel + n - 1) % n };
+    let (start, end) = layout.blocks[next];
+    let scroll = if next == 0 && end <= body {
+        0
+    } else if start < scroll {
+        start
+    } else if end > scroll + body {
+        // Bring the whole option in; one taller than the window starts at its top.
+        (end - body).min(start)
+    } else {
+        scroll
+    };
+    (next, scroll.min(max))
+}
+
+/// The Cardputer's terminal keeps the cursor on the last cell after a row is
+/// filled, so an erase there (`EL`/`ED`) wipes the character just written.
+/// Drop the erases that follow a full row; a full row leaves nothing to clear.
+fn keep_last_column(frame: &str, cols: usize) -> String {
+    let mut out = String::with_capacity(frame.len());
+    let mut chars = frame.chars().peekable();
+    let mut col = 0usize;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            let mut seq = String::from(c);
+            seq.extend(chars.next());
+            let mut end = ' ';
+            for d in chars.by_ref() {
+                seq.push(d);
+                if ('@'..='~').contains(&d) {
+                    end = d;
+                    break;
+                }
+            }
+            let params = &seq[2..seq.len() - end.len_utf8()];
+            if matches!(end, 'K' | 'J') && matches!(params, "" | "0") && col >= cols {
+                continue;
+            }
+            if end == 'H' {
+                let column = params.split(';').nth(1).and_then(|n| n.parse::<usize>().ok());
+                col = column.unwrap_or(1).saturating_sub(1);
+            }
+            out.push_str(&seq);
+            continue;
+        }
+        col = if c == '\r' || c == '\n' { 0 } else { col + Scr::cw(c) };
+        out.push(c);
+    }
+    out
+}
+
+/// Billboard view of a label wider than `room` cells: rest at the start, slide
+/// one character per step to the end, rest there, start over.
+fn marquee(text: &str, room: usize, ms: u64) -> String {
+    const REST: u64 = 4;
+    const STEP_MS: u64 = 250;
+    let chars: Vec<char> = text.chars().collect();
+    let mut last = 0;
+    while last < chars.len() && dw(&chars[last..].iter().collect::<String>()) > room {
+        last += 1;
+    }
+    let tick = ms / STEP_MS % (last as u64 + 2 * REST);
+    let start = (tick.saturating_sub(REST) as usize).min(last);
+    fit(&chars[start..].iter().collect::<String>(), room)
+}
+
 /// Full-screen `ask_user` selection panel.
 struct AskView {
     title: String,
@@ -242,6 +338,9 @@ struct AskView {
     options: Vec<String>,
     checked: Vec<bool>,
     sel: usize,
+    scroll: usize,
+    /// Time the highlight has rested on `sel`; drives the marquee.
+    marquee_ms: u64,
     typing_custom: bool,
     custom_buf: Vec<char>,
 }
@@ -295,6 +394,10 @@ pub enum KeyEvent {
     /// Shift+Tab (`CSI Z`): cycle the permission mode. Plain Tab stays
     /// push-to-talk.
     BackTab,
+    /// Bracketed paste (`CSI 200~` / `CSI 201~`): the bytes between are text,
+    /// not typing, so the pinyin input leaves them alone.
+    PasteStart,
+    PasteEnd,
 }
 
 /// What followed an already-consumed Esc byte.
@@ -336,6 +439,8 @@ fn decode_seq(params: &[u8]) -> Option<KeyEvent> {
             5 => Some(KeyEvent::PageUp),
             6 => Some(KeyEvent::PageDown),
             3 => Some(KeyEvent::Delete),
+            200 => Some(KeyEvent::PasteStart),
+            201 => Some(KeyEvent::PasteEnd),
             _ => None,
         },
         b'u' => match first {
@@ -453,6 +558,9 @@ impl Scr {
             hist_pos: None,
             hist_draft: String::new(),
             on_tick: None,
+            ime: ime::Ime::new(Some(config::ime_path())),
+            ime_off: false,
+            paste_mode: std::cell::Cell::new(false),
         }
     }
 
@@ -675,7 +783,49 @@ impl Scr {
         cmd::palette(&text)
     }
 
+    /// Offer a key to the pinyin input for the main prompt.
+    fn ime_key(&mut self, ev: KeyEvent) -> Option<KeyEvent> {
+        self.ime.cols = self.cols;
+        let plain = self.mask || self.ime_off || ime::plain_line(&self.input, self.cursor);
+        self.ime.feed(ev, &mut self.input, &mut self.cursor, MAX_INPUT, plain)
+    }
+
+    /// The same for a field that only appends at its end.
+    fn ime_append(&mut self, ev: KeyEvent, buf: &mut Vec<char>, max: usize) -> Option<KeyEvent> {
+        self.ime.cols = self.cols;
+        let mut end = buf.len();
+        self.ime.feed(ev, buf, &mut end, max, false)
+    }
+
+    /// The same for the search line of a list, which reads raw bytes.
+    fn ime_search(&mut self, k: u8, query: &mut String) -> Option<u8> {
+        let ev = if k != 0x1b {
+            KeyEvent::Char(k)
+        } else if self.ime.composing() {
+            self.esc_to_event()
+        } else {
+            return Some(k);
+        };
+        let mut buf: Vec<char> = query.chars().collect();
+        let left = self.ime_append(ev, &mut buf, 200);
+        *query = buf.into_iter().collect();
+        left.map(|_| k)
+    }
+
+    /// `/ime`: the same switch as Ctrl+Space, with a line saying how it works.
+    fn ime_command(&mut self) {
+        self.ime.toggle();
+        self.push("> /ime", K_USER);
+        let key = if self.ime.zh { "ui_ime_on" } else { "ui_ime_off" };
+        self.push(i18n::t(key), K_DIM);
+        self.draw();
+    }
+
     fn draw(&self) {
+        // Chinese mode needs to tell a paste from typing.
+        if self.paste_mode.replace(self.ime.zh) != self.ime.zh {
+            print!("\x1b[?2004{}", if self.ime.zh { 'h' } else { 'l' });
+        }
         if let Some(a) = &self.approval {
             self.draw_approval(a);
             return;
@@ -701,7 +851,7 @@ impl Scr {
                 s.push_str("\x1b[0m\x1b[K\r\n");
             }
             let mut out = std::io::stdout();
-            let _ = out.write_all(s.as_bytes());
+            let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
             let _ = out.flush();
             return;
         }
@@ -732,9 +882,11 @@ impl Scr {
             0
         };
         let state_rows = if self.state_line.is_some() { 1 } else { 0 };
+        // Pinyin candidates take the status line's row.
+        let cand_rows = self.ime.rows();
         let body_rows = self
             .rows
-            .saturating_sub(2)
+            .saturating_sub(1 + cand_rows.len().max(1))
             .max(1)
             .saturating_sub(pal_rows)
             .saturating_sub(think_rows)
@@ -883,7 +1035,7 @@ impl Scr {
                 live_line = format!("{live_line} | {hint}");
             }
         }
-        let badge_w = push_mode_badge(&mut s);
+        let badge_w = if cand_rows.is_empty() { push_mode_badge(&mut s) } else { 0 };
         // Battery / network / proxy node, right-aligned, only where it cannot
         // hide a live message (idle hint row or an otherwise empty row).
         if !self.busy && (idle_row || live_line.is_empty()) {
@@ -895,7 +1047,9 @@ impl Scr {
                 live_line = format!("{left}{}{hw}", " ".repeat(pad));
             }
         }
-        if !live_line.is_empty() {
+        if !cand_rows.is_empty() {
+            s.push_str(&cand_rows.join("\x1b[K\r\n"));
+        } else if !live_line.is_empty() {
             s.push_str(if hot {
                 "\x1b[31m"
             } else if cyan {
@@ -955,7 +1109,11 @@ impl Scr {
         let ring_w = dw(&ring);
         s.push_str(self.prompt_glyph());
         let avail = self.cols.saturating_sub(2 + if ring_w > 0 { ring_w + 1 } else { 0 });
-        let cur = self.cursor.min(self.input.len());
+        // The pinyin being composed is shown in place, underlined.
+        let at = self.cursor.min(self.input.len());
+        let mut input = self.input.clone();
+        input.splice(at..at, self.ime.preview().chars());
+        let cur = at + input.len() - self.input.len();
         // One-line input window around the cursor: fill backwards for context,
         // then forwards, and spend one cell per "…" marker when either side is
         // hidden. Without the forward pass, Ctrl-A on a long prompt printed the
@@ -970,7 +1128,7 @@ impl Scr {
             let mut w = 0usize;
             start_i = cur;
             while start_i > 0 {
-                let cw = Self::cw(self.input[start_i - 1]);
+                let cw = Self::cw(input[start_i - 1]);
                 if w + cw > budget {
                     break;
                 }
@@ -978,8 +1136,8 @@ impl Scr {
                 start_i -= 1;
             }
             end_i = cur;
-            while end_i < self.input.len() {
-                let cw = Self::cw(self.input[end_i]);
+            while end_i < input.len() {
+                let cw = Self::cw(input[end_i]);
                 if w + cw > budget {
                     break;
                 }
@@ -987,7 +1145,7 @@ impl Scr {
                 end_i += 1;
             }
             let new_lead = start_i > 0;
-            let new_trail = end_i < self.input.len();
+            let new_trail = end_i < input.len();
             if (new_lead, new_trail) == (lead, trail) {
                 break;
             }
@@ -997,9 +1155,16 @@ impl Scr {
         if lead {
             s.push_str("\u{2026}");
         }
-        let body: String = self.input[start_i..end_i].iter().collect();
+        let body: String = input[start_i..end_i].iter().collect();
         if self.mask {
             s.push_str(&"*".repeat(body.chars().count()));
+        } else if cur > at {
+            let at = at.max(start_i);
+            s.extend(&input[start_i..at]);
+            s.push_str("\x1b[4m");
+            s.extend(&input[at..cur]);
+            s.push_str("\x1b[0m");
+            s.extend(&input[cur..end_i]);
         } else {
             s.push_str(&body);
         }
@@ -1014,7 +1179,7 @@ impl Scr {
             let rcol = self.cols.saturating_sub(ring_w) + 1;
             s.push_str(&format!("\x1b[{};{}H\x1b[90m{}\x1b[0m", self.rows, rcol, ring));
         }
-        let col = 2 + usize::from(lead) + self.input[start_i..cur]
+        let col = 2 + usize::from(lead) + input[start_i..cur]
             .iter()
             .map(|c| Self::cw(*c))
             .sum::<usize>();
@@ -1022,7 +1187,7 @@ impl Scr {
         s.push_str(&format!("\x1b[{};{}H\x1b[?25h", self.rows, col + 1));
 
         let mut out = std::io::stdout();
-        let _ = out.write_all(s.as_bytes());
+        let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
         let _ = out.flush();
     }
 
@@ -1030,6 +1195,7 @@ impl Scr {
     fn choice_body_rows(&self, v: &ChoiceView) -> usize {
         self.rows
             .saturating_sub(1 + v.options.len() + usize::from(v.reason.is_some()))
+            .saturating_sub(self.ime.rows().len())
             .max(1)
     }
 
@@ -1037,6 +1203,8 @@ impl Scr {
         let mut s = String::with_capacity(4096);
         s.push_str("\x1b[?25l\x1b[H");
         let cols = self.cols;
+        // Pinyin candidates go below the feedback field.
+        let cand_rows = self.ime.rows();
         let sgr = |kind: u8| match kind {
             K_ADD => "\x1b[0;32m",
             K_DEL => "\x1b[0;31m",
@@ -1074,6 +1242,7 @@ impl Scr {
             // Inline: the transcript tail stays visible above the panel.
             let detail: Vec<&(String, u8)> = v.detail.iter().take(3).collect();
             let panel = 1 + detail.len() + usize::from(v.reason.is_some()) + v.options.len();
+            let panel = panel + cand_rows.len();
             let top = self.rows.saturating_sub(panel);
             let end = self.lines.len();
             let first = end.saturating_sub(top);
@@ -1102,7 +1271,7 @@ impl Scr {
             s.push_str("\x1b[0m\x1b[K\r\n");
         }
         let mut cursor: Option<(usize, usize)> = None;
-        let row0 = self.rows - v.options.len();
+        let row0 = self.rows - v.options.len() - cand_rows.len();
         for (i, opt) in v.options.iter().enumerate() {
             let selected = i == v.sel;
             let mark = if selected { "\u{25b8}" } else { " " };
@@ -1110,8 +1279,9 @@ impl Scr {
             if selected && v.feedback_opt == Some(i) {
                 if let Some(buf) = &v.typing {
                     // Feedback field: keep the tail visible.
+                    let head = if self.ime.zh { format!("{head}\u{4e2d} ") } else { head };
                     let room = cols.saturating_sub(dw(&head) + 1);
-                    let text: String = buf.iter().collect();
+                    let text = buf.iter().collect::<String>() + &self.ime.preview();
                     let mut shown = String::new();
                     let mut w = 0;
                     for ch in text.chars().rev() {
@@ -1147,11 +1317,16 @@ impl Scr {
                 s.push_str("\r\n");
             }
         }
+        for l in &cand_rows {
+            s.push_str("\r\n");
+            s.push_str(l);
+            s.push_str("\x1b[K");
+        }
         if let Some((r, c)) = cursor {
             s.push_str(&format!("\x1b[{r};{c}H\x1b[?25h"));
         }
         let mut out = std::io::stdout();
-        let _ = out.write_all(s.as_bytes());
+        let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
         let _ = out.flush();
     }
 
@@ -1159,11 +1334,20 @@ impl Scr {
     /// Enter pick the highlighted row, PgUp/PgDn scroll a full-screen body,
     /// Esc cancels (or leaves the feedback field).
     fn run_choice(&mut self, view: ChoiceView) -> Choice {
+        let comp = self.ime.suspend();
         self.approval = Some(view);
         let mut utf8: Vec<u8> = Vec::new();
         let result = loop {
             self.draw();
-            let Some(ev) = self.read_key_event() else { continue };
+            let Some(mut ev) = self.read_key_event() else { continue };
+            if let Some(mut buf) = self.approval.as_mut().and_then(|v| v.typing.take()) {
+                let left = self.ime_append(ev, &mut buf, 400);
+                if let Some(v) = self.approval.as_mut() {
+                    v.typing = Some(buf);
+                }
+                let Some(left) = left else { continue };
+                ev = left;
+            }
             // Holding Esc (the launcher's go-home gesture) must not answer.
             if matches!(ev, KeyEvent::Esc) && !self.esc_is_tap() {
                 continue;
@@ -1252,6 +1436,7 @@ impl Scr {
             }
         };
         self.approval = None;
+        self.ime.resume(comp);
         self.draw();
         result
     }
@@ -1317,21 +1502,88 @@ impl Scr {
         match self.input.first() {
             Some('!') => "\x1b[1;35m$ \x1b[0m",
             Some('#') => "\x1b[1;36m# \x1b[0m",
+            // Two cells either way.
+            _ if self.ime.zh && !self.ime_off && !ime::plain_line(&self.input, self.cursor) => {
+                "\x1b[1;33m\u{4e2d}\x1b[0m"
+            }
             _ => "\x1b[1;33m> \x1b[0m",
         }
     }
 
+    /// Rows of the question screen. Nothing is truncated: the prompt and every
+    /// option wrap, and what does not fit scrolls.
+    fn ask_layout(&self, v: &AskView) -> AskLayout {
+        let cols = self.cols.max(10);
+        let mut prompt: Vec<(String, &'static str)> = Vec::new();
+        let mut lines = Vec::new();
+        Scr::wrap_into(&mut lines, &v.prompt, cols - 1);
+        prompt.extend(lines.drain(..).map(|l| (format!(" {l}"), "\x1b[1;37m")));
+
+        // A short prompt stays pinned; a long one scrolls with the options.
+        let area = self.rows.saturating_sub(2).max(1);
+        let mut layout = AskLayout {
+            pinned: Vec::new(),
+            doc: Vec::new(),
+            blocks: Vec::new(),
+            body: area,
+        };
+        if prompt.len() <= 3 && prompt.len() < area {
+            layout.body = area - prompt.len();
+            layout.pinned = prompt;
+        } else {
+            layout.doc = prompt;
+        }
+
+        for idx in 0..=v.options.len() {
+            let mark = if idx == v.sel { "\u{25b8}" } else { " " };
+            let (lead, text, color) = match v.options.get(idx) {
+                Some(label) if v.allow_multiple => {
+                    let checked = v.checked.get(idx).copied().unwrap_or(false);
+                    let boxed = if checked { "[x]" } else { "[ ]" };
+                    (format!("{mark} {boxed} "), label.clone(), "\x1b[0;37m")
+                }
+                Some(label) => (format!("{mark} {}. ", idx + 1), label.clone(), "\x1b[0;37m"),
+                None => (format!("{mark} "), i18n::t("ask_other").to_string(), "\x1b[0;36m"),
+            };
+            let color = if idx == v.sel { "\x1b[7m" } else { color };
+            let indent = dw(&lead);
+            let room = cols.saturating_sub(indent).max(4);
+            let shown = if idx == v.sel {
+                marquee(&text, room, v.marquee_ms)
+            } else {
+                fit_ellipsis(&text, room)
+            };
+            let start = layout.doc.len();
+            layout.doc.push((format!("{lead}{shown}"), color));
+            layout.blocks.push((start, layout.doc.len()));
+        }
+        layout
+    }
+
     fn draw_ask(&self, v: &AskView) {
         let mut s = String::with_capacity(2048);
-        s.push_str("\x1b[?25l\x1b[2J\x1b[H");
-        // Header row: title on left, step or scroll counter on right.
-        let counter = if v.total_steps > 1 {
-            format!("{}/{} ", v.step + 1, v.total_steps)
-        } else {
-            String::new()
-        };
-        let counter_w = dw(&counter);
-        let title_room = self.cols.saturating_sub(counter_w);
+        s.push_str("\x1b[?25l\x1b[H");
+        let layout = self.ask_layout(v);
+        let body_rows = layout.body;
+        let scroll = v.scroll.min(layout.doc.len().saturating_sub(body_rows));
+
+        // Header row: title on left, scroll marks and step counter on right.
+        let mut counter = String::new();
+        if !v.typing_custom {
+            if scroll > 0 {
+                counter.push('\u{25b2}');
+            }
+            if scroll + body_rows < layout.doc.len() {
+                counter.push('\u{25bc}');
+            }
+        }
+        if v.total_steps > 1 {
+            counter.push_str(&format!(" {}/{}", v.step + 1, v.total_steps));
+        }
+        if !counter.is_empty() {
+            counter.push(' ');
+        }
+        let title_room = self.cols.saturating_sub(dw(&counter));
         let mut head = fit(&format!(" {} ", v.title), title_room);
         head.push_str(&" ".repeat(title_room.saturating_sub(dw(&head))));
         head.push_str(&counter);
@@ -1339,78 +1591,56 @@ impl Scr {
         s.push_str(&fit(&head, self.cols));
         s.push_str("\x1b[0m\x1b[K\r\n");
 
-        // Prompt text: wrapped up to 2 rows.
-        let mut prompt_lines: Vec<String> = Vec::new();
-        Scr::wrap_into(&mut prompt_lines, &v.prompt, self.cols.saturating_sub(1).max(10));
-        prompt_lines.truncate(2);
-        for pl in &prompt_lines {
-            s.push_str("\x1b[1;37m");
-            s.push_str(&fit(&format!(" {pl}"), self.cols));
+        let row = |s: &mut String, (text, color): &(String, &'static str)| {
+            let mut line = fit(text, self.cols);
+            let pad = self.cols.saturating_sub(dw(&line));
+            line.push_str(&" ".repeat(pad));
+            s.push_str(color);
+            s.push_str(&line);
             s.push_str("\x1b[0m\x1b[K\r\n");
-        }
-
-        let body_rows = self
-            .rows
-            .saturating_sub(2 + prompt_lines.len())
-            .max(1);
+        };
 
         if v.typing_custom {
-            s.push_str("\x1b[K\r\n");
-            let typed: String = v.custom_buf.iter().collect();
-            let shown = fit(&format!(" > {typed}"), self.cols);
-            s.push_str("\x1b[1;33m");
-            s.push_str(&shown);
-            s.push_str("\x1b[0m\x1b[K\r\n");
-            for _ in 2..body_rows {
+            // The text being typed wraps too; the newest rows stay in view.
+            let typed = v.custom_buf.iter().collect::<String>() + &self.ime.preview();
+            let mark = if self.ime.zh { "\u{4e2d}" } else { " >" };
+            let cand_rows = self.ime.rows();
+            let mut prompt_rows: Vec<String> = Vec::new();
+            Scr::wrap_into(&mut prompt_rows, &v.prompt, self.cols.saturating_sub(1).max(10));
+            let mut input: Vec<String> = Vec::new();
+            Scr::wrap_into(&mut input, &format!("{mark} {typed}"), self.cols.saturating_sub(1).max(10));
+            let area = self.rows.saturating_sub(1 + cand_rows.len().max(1)).max(1);
+            let input_rows = input.len().min(area);
+            let prompt_shown = prompt_rows.len().min(3).min(area - input_rows);
+            for l in prompt_rows.iter().take(prompt_shown) {
+                row(&mut s, &(format!(" {l}"), "\x1b[1;37m"));
+            }
+            let mut last = String::new();
+            for l in &input[input.len() - input_rows..] {
+                last = l.clone();
+                row(&mut s, &(l.clone(), "\x1b[1;33m"));
+            }
+            for _ in prompt_shown + input_rows..area {
                 s.push_str("\x1b[K\r\n");
             }
             s.push_str("\x1b[90m");
-            s.push_str(&fit_ellipsis(i18n::t("ask_custom_hint"), self.cols));
-            s.push_str("\x1b[0m\x1b[K");
+            if cand_rows.is_empty() {
+                s.push_str(&fit_ellipsis(i18n::t("ask_custom_hint"), self.cols));
+            }
+            s.push_str(&cand_rows.join("\x1b[K\r\n"));
+            s.push_str("\x1b[0m\x1b[J");
             // Place cursor at end of custom input.
-            let cur_row = 1 + prompt_lines.len() + 2;
-            let cur_col = (dw(&shown) + 1).min(self.cols);
+            let cur_row = 1 + prompt_shown + input_rows;
+            let cur_col = (dw(&last) + 1).min(self.cols);
             s.push_str(&format!("\x1b[{cur_row};{cur_col}H\x1b[?25h"));
         } else {
-            let total_rows = v.options.len() + 1; // +1 for "Other..."
-            let start = if v.sel >= body_rows {
-                v.sel + 1 - body_rows
-            } else {
-                0
-            };
-            for i in 0..body_rows {
-                let idx = start + i;
-                if idx < total_rows {
-                    let selected = idx == v.sel;
-                    let mark = if selected { "\u{25b8}" } else { " " };
-                    let text = if idx < v.options.len() {
-                        if v.allow_multiple {
-                            let box_s = if v.checked.get(idx).copied().unwrap_or(false) {
-                                "[x]"
-                            } else {
-                                "[ ]"
-                            };
-                            format!("{mark} {box_s} {}", v.options[idx])
-                        } else {
-                            format!("{mark} {}. {}", idx + 1, v.options[idx])
-                        }
-                    } else {
-                        format!("{mark} {}", i18n::t("ask_other"))
-                    };
-                    let mut line = fit_ellipsis(&text, self.cols);
-                    let pad = self.cols.saturating_sub(dw(&line));
-                    line.push_str(&" ".repeat(pad));
-                    if selected {
-                        s.push_str("\x1b[7m");
-                    } else if idx == v.options.len() {
-                        s.push_str("\x1b[0;36m");
-                    } else {
-                        s.push_str("\x1b[0;37m");
-                    }
-                    s.push_str(&fit(&line, self.cols));
-                    s.push_str("\x1b[0m\x1b[K\r\n");
-                } else {
-                    s.push_str("\x1b[K\r\n");
+            for r in &layout.pinned {
+                row(&mut s, r);
+            }
+            for i in scroll..scroll + body_rows {
+                match layout.doc.get(i) {
+                    Some(r) => row(&mut s, r),
+                    None => s.push_str("\x1b[K\r\n"),
                 }
             }
             let hint_key = if v.allow_multiple {
@@ -1420,10 +1650,10 @@ impl Scr {
             };
             s.push_str("\x1b[90m");
             s.push_str(&fit_ellipsis(i18n::t(hint_key), self.cols));
-            s.push_str("\x1b[0m\x1b[K");
+            s.push_str("\x1b[0m\x1b[J");
         }
         let mut out = std::io::stdout();
-        let _ = out.write_all(s.as_bytes());
+        let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
         let _ = out.flush();
     }
 
@@ -1492,11 +1722,15 @@ impl Scr {
                 s.push_str("\x1b[0m\x1b[K\r\n");
             }
         }
+        // The search line's pinyin candidates take the hint's row.
+        if let Some(row) = self.ime.rows().first() {
+            s.push_str(row);
+        }
         s.push_str("\x1b[90m");
-        s.push_str(&fit_ellipsis(&m.hint, self.cols));
+        s.push_str(&fit_ellipsis(if self.ime.composing() { "" } else { &m.hint }, self.cols));
         s.push_str("\x1b[0m\x1b[K");
         let mut out = std::io::stdout();
-        let _ = out.write_all(s.as_bytes());
+        let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
         let _ = out.flush();
     }
 
@@ -1582,7 +1816,7 @@ impl Scr {
         s.push_str(&fit_dots(&footer, self.cols));
         s.push_str("\x1b[0m\x1b[K");
         let mut out = std::io::stdout();
-        let _ = out.write_all(s.as_bytes());
+        let _ = out.write_all(keep_last_column(&s, self.cols).as_bytes());
         let _ = out.flush();
     }
 
@@ -1757,6 +1991,7 @@ impl Scr {
         let mut out = std::io::stdout();
         let _ = out.write_all(b"\x1b[0m\x1b[H\x1b[2J");
         let _ = out.flush();
+        self.paste_mode.set(false);
         self.draw();
     }
 
@@ -1772,6 +2007,7 @@ impl Scr {
     /// size too, then repaint.
     fn winch_resize(&mut self) {
         if take_winch_resize() {
+            crate::update::reopened();
             let (rows, cols) = term_size();
             if (rows, cols) != (self.rows, self.cols) {
                 self.rows = rows;
@@ -2031,6 +2267,7 @@ impl Scr {
                 self.pop_pending();
                 Some(0x1b)
             }
+            EscChunk::Seq(_, Some(KeyEvent::PasteStart | KeyEvent::PasteEnd)) => None,
             EscChunk::Seq(bytes, _) => {
                 self.push_back(&bytes);
                 Some(0x1b)
@@ -2062,7 +2299,7 @@ impl Scr {
         };
         let state_rows = if self.state_line.is_some() { 1 } else { 0 };
         self.rows
-            .saturating_sub(2)
+            .saturating_sub(1 + self.ime.rows().len().max(1))
             .max(1)
             .saturating_sub(pal_rows)
             .saturating_sub(think_rows)
@@ -2520,7 +2757,7 @@ impl Scr {
             {
                 use std::io::Write as _;
                 let mut o = std::io::stdout();
-                let _ = o.write_all(out.as_bytes());
+                let _ = o.write_all(keep_last_column(&out, self.cols).as_bytes());
                 let _ = o.flush();
             }
             let k = match self.read_key_timeout() {
@@ -2580,17 +2817,8 @@ impl Scr {
     fn offer_update(&mut self) {
         let Some(info) = self.update_offer.clone() else { return };
         self.startup_notice = None;
+        crate::update::mark_checked();
         let mut sel = 0usize;
-        let target_label = format!(
-            "{} ({})",
-            info.version,
-            crate::update::short_sha(&info.sha256)
-        );
-        let current_label = format!(
-            "{} ({})",
-            env!("CARGO_PKG_VERSION"),
-            crate::update::short_sha(&info.local_sha256)
-        );
         loop {
             let items = vec![
                 MenuItem {
@@ -2603,8 +2831,8 @@ impl Scr {
                 },
             ];
             let preview = Some(vec![
-                i18n::tf("ui_update_target", &[&target_label, info.channel.as_str()]),
-                i18n::tf("ui_update_current", &[&current_label]),
+                i18n::tf("ui_update_target", &[&info.version, info.source.as_str()]),
+                i18n::tf("ui_update_current", &[env!("CARGO_PKG_VERSION")]),
                 format!("{}: {}", i18n::t("ui_update_asset_label"), info.asset),
             ]);
             self.menu = Some(Menu {
@@ -2681,20 +2909,34 @@ impl Scr {
         self.busy = false;
         self.live = None;
         match result {
-            Ok(()) => {
+            Ok(exe) => {
                 self.push(&i18n::tf("ui_update_done", &[&info.version]), K_NORM);
                 self.draw();
                 std::thread::sleep(std::time::Duration::from_millis(900));
-                crate::update::restart_now();
+                crate::update::restart_now(&exe);
             }
-            Err(e) => {
+            Err(crate::update::InstallError::NeedRoot) => {
+                self.push(i18n::t("ui_update_need_root"), K_ERR);
+                self.push(i18n::t("ui_update_use_store"), K_NORM);
+                self.draw();
+            }
+            Err(crate::update::InstallError::Other(e)) => {
                 self.push(&i18n::tf("ui_update_failed", &[&e]), K_ERR);
                 self.draw();
             }
         }
     }
 
+    /// Read one line for a setting: URLs, keys and numbers, never pinyin.
     fn edit(&mut self) -> Option<String> {
+        self.ime_off = true;
+        let line = self.edit_chat();
+        self.ime_off = false;
+        line
+    }
+
+    /// Read one line at the main prompt.
+    fn edit_chat(&mut self) -> Option<String> {
         loop {
             self.winch_resize();
             self.draw();
@@ -2711,7 +2953,8 @@ impl Scr {
                 self.artifact_keystroke();
                 continue;
             }
-            if self.update_offer.is_some() {
+            // Never pop up over a half-typed line: its keys would answer.
+            if self.update_offer.is_some() && self.input.is_empty() {
                 self.offer_update();
                 continue;
             }
@@ -2741,6 +2984,10 @@ impl Scr {
             };
             // Dismiss the one-time startup version banner on first interaction.
             self.startup_notice = None;
+            let Some(ev) = self.ime_key(ev) else {
+                self.palette_sel = 0;
+                continue;
+            };
             // `@` path completion owns the arrows, Enter/→ and Esc while open.
             let comp_n = self.completion_items().len();
             if comp_n > 0 {
@@ -2843,6 +3090,7 @@ impl Scr {
                     crate::perms::cycle();
                     continue;
                 }
+                KeyEvent::PasteStart | KeyEvent::PasteEnd => continue,
             };
             match b {
                 0x03 => return None,                       // Ctrl-C
@@ -3220,6 +3468,51 @@ mod inline_tests {
     use super::{claim_terminal, strip_inline, tty_lock_name};
 
     #[test]
+    fn full_rows_are_not_erased_afterwards() {
+        use super::keep_last_column as f;
+        assert_eq!(f("abcd\x1b[0m\x1b[K\r\nab\x1b[K", 4), "abcd\x1b[0m\r\nab\x1b[K");
+        assert_eq!(f("中文\x1b[K", 4), "中文");
+        assert_eq!(f("\x1b[2J\x1b[3;1Habcd\x1b[J\x1b[3;3H\x1b[K", 4), "\x1b[2J\x1b[3;1Habcd\x1b[3;3H\x1b[K");
+    }
+
+    #[test]
+    fn marquee_rests_slides_to_the_end_and_wraps_around() {
+        use super::marquee;
+        assert_eq!(marquee("abc", 10, 9_999), "abc");
+        let at = |tick: u64| marquee("abcdefgh", 5, tick * 250);
+        assert_eq!(at(0), "abcde");
+        assert_eq!(at(4), "abcde");
+        assert_eq!(at(5), "bcdef");
+        assert_eq!(at(7), "defgh");
+        assert_eq!(at(10), "defgh");
+        assert_eq!(at(11), "abcde");
+        // Wide characters never overflow the window.
+        assert_eq!(marquee("中文输入法", 5, 0), "中文");
+    }
+
+    #[test]
+    fn ask_screen_scrolls_to_show_every_row_before_moving_on() {
+        use super::{ask_move, AskLayout};
+        // 4-row window over: 2 prompt rows, a 6-row option, a 1-row option.
+        let layout = AskLayout {
+            pinned: Vec::new(),
+            doc: vec![(String::new(), ""); 9],
+            blocks: vec![(2, 8), (8, 9)],
+            body: 4,
+        };
+        let (mut sel, mut scroll) = (0, 0);
+        for want in [(0, 1), (0, 2), (0, 3), (0, 4), (1, 5), (0, 2)] {
+            (sel, scroll) = ask_move(&layout, sel, scroll, true);
+            assert_eq!((sel, scroll), want);
+        }
+        // Up from the first option walks back to the start of the prompt.
+        for want in [(0, 1), (0, 0), (1, 5)] {
+            (sel, scroll) = ask_move(&layout, sel, scroll, false);
+            assert_eq!((sel, scroll), want);
+        }
+    }
+
+    #[test]
     fn the_prompt_teaches_planning_and_per_step_reports() {
         // The model was rarely calling todo_write/state_report: both must be
         // spelled out in the prompt, aligned with DSH's todo contract.
@@ -3400,6 +3693,14 @@ fn splash_hint(model: &str, cols: usize) -> String {
         return format!("  {}", i18n::tf("hints", &[&short]));
     }
     fit_dots(&full, cols)
+}
+
+/// One sub-agent row (`key` is a `sub_*` text). A long label is shortened,
+/// never the counters behind it.
+fn sub_row(key: &str, label: &str, tools: u32, secs: f32, cols: usize) -> String {
+    let (tools, secs) = (tools.to_string(), format!("{secs:.0}"));
+    let room = cols.saturating_sub(dw(&i18n::tf(key, &["", &tools, &secs])));
+    i18n::tf(key, &[&fit_dots(label, room), &tools, &secs])
 }
 
 /// Truncate to `cols` cells with an ASCII `...` marker.
@@ -3644,8 +3945,8 @@ or a vision-capable model.
 - `skill`: when a task matches a package in the SKILLS catalog (including `hardware-info` \
 before probing or writing code for this Cardputer Zero's hardware), call `skill` with its \
 exact name before acting. Do not guess a skill's contents.
-- `ask_user`: ask the user structured multiple-choice questions on the panel (single-select \
-or `allow_multiple=true`; an 'Other...' custom text option is added automatically). Use it \
+- `ask_user`: ask the user structured multiple-choice questions on the panel (single-select, \
+or `allow_multiple=true` whenever the choices are not mutually exclusive; an 'Other...' custom text option is added automatically). Use it \
 proactively: whenever a request is ambiguous, has several reasonable approaches, or needs \
 a preference or decision only the user can make (scope, naming, trade-offs, which file or \
 target), call `ask_user` instead of guessing or listing options in prose and waiting. \
@@ -3739,14 +4040,23 @@ usually fit this screen; keep `need_content=false` by default).\n\
 (use `purpose=rich_layout_recognition` when tables or layout matter).";
 
 const SUBAGENT_GUIDANCE: &str = "\n\nSUB-AGENTS\n\
-- `task`: hand self-contained work to a sub-agent with a fresh context; only its final \
-report comes back, so the bulk never fills this conversation. Use it for broad searches, \
-reading many files, running tests or commands with long output, and multi-step research. \
-For a single known file or one quick command, act directly instead.\n\
+- `task`: a sub-agent works in a fresh context and only its final report comes back. This \
+conversation is your scarcest resource: everything you read here is resent on every later \
+step, so delegate bulky work instead of doing it inline.\n\
+- Call `task` FIRST, before reading anything yourself, when the job needs any of: searching \
+a codebase or directory for something whose location you do not know; reading 3 or more \
+files to answer one question; running a build, test suite, log scan or other command with \
+long output; researching across several web pages.\n\
+- Act directly only for a known file, one quick command, or a small edit you already \
+understand.\n\
 - It sees nothing of this conversation and cannot ask the user: write a complete brief \
 (goal, paths, what to report). `mode=explore` (default) is read-only; `mode=general` may \
-edit and run commands under the same permission checks. One runs at a time; check any \
-claim that matters before relying on it.";
+edit and run commands under the same permission checks. Check any claim that matters \
+before relying on it.\n\
+- When work splits cleanly into independent parts, issue up to 3 `task` calls in the SAME \
+step: they run in parallel (more queue) and all reports return together. Give each its own \
+scope, and never let two parallel `general` tasks change the same files; dependent steps go \
+one after another.";
 
 const VOICE_GUIDANCE: &str = "\n\nVOICE\n\
 - `speak`: text-to-speech via the device speaker ONLY when the user explicitly asks to be \
@@ -4421,22 +4731,37 @@ impl<'a> harness::Ui for TermUi<'a> {
                     self.scr.push(&i18n::tf("ui_compaction_failed", &[&note]), K_DIM);
                 }
             }
-            Ev::SubAgent { label, tools, secs } => {
-                let text = i18n::tf(
-                    "sub_live",
-                    &[&label, &tools.to_string(), &format!("{secs:.0}")],
-                );
-                self.scr.live = Some((1, fit_dots(&text, self.scr.cols)));
+            Ev::SubAgents { agents, queued } => {
+                // One row each: the last on the live line, the others above
+                // it in the (idle) reasoning rows.
+                let row = |a: &harness::SubStatus, cols| {
+                    sub_row("sub_live", &a.label, a.tools, a.secs, cols)
+                };
+                let Some((last, above)) = agents.split_last() else {
+                    return;
+                };
+                let cols = self.scr.cols;
+                let rows: Vec<String> = above.iter().map(|a| row(a, cols)).collect();
+                // The live line shares its row with the permission-mode badge.
+                let badge = crate::perms::badge(crate::perms::mode()).map_or(0, |(t, _)| dw(t) + 1);
+                let tail = match queued {
+                    0 => String::new(),
+                    n => i18n::tf("sub_queued", &[&n.to_string()]),
+                };
+                let live = row(last, cols.saturating_sub(badge + dw(&tail)));
+                self.scr.live = Some((1, live + &tail));
+                self.scr.think_active = !rows.is_empty();
+                self.scr.think_lines = rows;
                 self.scr.draw();
             }
-            Ev::SubTool { name, args, content, is_error, secs } => {
+            Ev::SubTool { agent, name, args, content, is_error, secs } => {
                 // Sub-agent calls go to CtrlO only: a long exploration would
                 // otherwise scroll the 12-row transcript away.
                 if self.scr.turn_tools.len() < 200 {
                     self.scr.turn_tools.push(name.clone());
                 }
                 self.scr.log_tool(ToolLogEntry {
-                    name: format!("{}/{name}", crate::subagent::NAME),
+                    name: format!("{}/{name} \u{b7} {}", crate::subagent::NAME, fit_dots(&agent, 30)),
                     args,
                     content: content.chars().take(MAX_LOG_CHARS).collect(),
                     is_error,
@@ -4444,15 +4769,16 @@ impl<'a> harness::Ui for TermUi<'a> {
                 });
             }
             Ev::SubDone { label, tools, secs, outcome } => {
+                self.reset_think();
                 self.scr.live = None;
                 let key = match outcome {
                     "ok" => "sub_done",
                     "cancelled" => "sub_cancelled",
                     _ => "sub_failed",
                 };
-                let text = i18n::tf(key, &[&label, &tools.to_string(), &format!("{secs:.0}")]);
+                let text = sub_row(key, &label, tools, secs, self.scr.cols);
                 let kind = if outcome == "ok" { K_TOOL } else { K_ERR };
-                self.scr.push(&fit_dots(&text, self.scr.cols), kind);
+                self.scr.push(&text, kind);
             }
             Ev::StateReport(t) => self.scr.set_state(t),
             Ev::TurnEnd { .. } => {
@@ -4524,11 +4850,13 @@ impl<'a> harness::Ui for TermUi<'a> {
         let mut qi = 0usize;
         let mut cancelled = false;
         crate::notify::need_user("ask");
+        let comp = self.scr.ime.suspend();
 
         while qi < total {
             let q = &req.questions[qi];
             let opt_labels: Vec<String> = q.options.iter().map(|o| o.label.clone()).collect();
             let mut checked = vec![false; q.options.len()];
+            let multi = q.allow_multiple || answers[qi].as_ref().is_some_and(|a| a.selected.len() > 1);
             if let Some(prev) = &answers[qi] {
                 for s in &prev.selected {
                     if let Some(idx) = q.options.iter().position(|o| o.id == s.id) {
@@ -4541,15 +4869,16 @@ impl<'a> harness::Ui for TermUi<'a> {
                 step: qi,
                 total_steps: total,
                 prompt: q.prompt.clone(),
-                allow_multiple: q.allow_multiple,
+                allow_multiple: multi,
                 options: opt_labels,
                 checked,
                 sel: 0,
+                scroll: 0,
+                marquee_ms: 0,
                 typing_custom: false,
                 custom_buf: Vec::new(),
             };
             let mut utf8_buf: Vec<u8> = Vec::new();
-            let total_rows = q.options.len() + 1;
             let other_idx = q.options.len();
 
             enum StepNav {
@@ -4557,6 +4886,8 @@ impl<'a> harness::Ui for TermUi<'a> {
                 Back,
                 Cancel,
             }
+
+            let mut marquee_from = (0usize, std::time::Instant::now());
 
             let nav = loop {
                 self.scr.ask = Some(AskView {
@@ -4568,13 +4899,26 @@ impl<'a> harness::Ui for TermUi<'a> {
                     options: view.options.clone(),
                     checked: view.checked.clone(),
                     sel: view.sel,
+                    scroll: view.scroll,
+                    marquee_ms: {
+                        if marquee_from.0 != view.sel {
+                            marquee_from = (view.sel, std::time::Instant::now());
+                        }
+                        marquee_from.1.elapsed().as_millis() as u64
+                    },
                     typing_custom: view.typing_custom,
                     custom_buf: view.custom_buf.clone(),
                 });
                 self.scr.draw();
-                let Some(ev) = self.scr.read_key_event() else {
+                let Some(mut ev) = self.scr.read_key_event() else {
                     continue;
                 };
+                if view.typing_custom {
+                    match self.scr.ime_append(ev, &mut view.custom_buf, 200) {
+                        Some(left) => ev = left,
+                        None => continue,
+                    }
+                }
                 // Holding Esc (the launcher's go-home gesture) must not answer.
                 if matches!(ev, KeyEvent::Esc) && !self.scr.esc_is_tap() {
                     continue;
@@ -4590,7 +4934,7 @@ impl<'a> harness::Ui for TermUi<'a> {
                             let custom: String = view.custom_buf.iter().collect();
                             let custom = custom.trim().to_string();
                             if !custom.is_empty() {
-                                let selected: Vec<crate::ask::AskOption> = if q.allow_multiple {
+                                let selected: Vec<crate::ask::AskOption> = if view.allow_multiple {
                                     q.options
                                         .iter()
                                         .enumerate()
@@ -4646,24 +4990,26 @@ impl<'a> harness::Ui for TermUi<'a> {
                 match ev {
                     KeyEvent::Esc | KeyEvent::Char(0x03) => break StepNav::Cancel,
                     KeyEvent::Up | KeyEvent::Char(b'k') => {
-                        view.sel = if view.sel == 0 {
-                            total_rows - 1
-                        } else {
-                            view.sel - 1
-                        };
+                        let layout = self.scr.ask_layout(&view);
+                        (view.sel, view.scroll) = ask_move(&layout, view.sel, view.scroll, false);
                     }
                     KeyEvent::Down | KeyEvent::Char(b'j') => {
-                        view.sel = (view.sel + 1) % total_rows;
+                        let layout = self.scr.ask_layout(&view);
+                        (view.sel, view.scroll) = ask_move(&layout, view.sel, view.scroll, true);
                     }
                     KeyEvent::PageUp => {
-                        view.sel = view.sel.saturating_sub(1);
+                        let layout = self.scr.ask_layout(&view);
+                        view.scroll = view.scroll.saturating_sub((layout.body / 2).max(1));
                     }
                     KeyEvent::PageDown => {
-                        view.sel = (view.sel + 1).min(total_rows - 1);
+                        let layout = self.scr.ask_layout(&view);
+                        let max = layout.doc.len().saturating_sub(layout.body);
+                        view.scroll = (view.scroll + (layout.body / 2).max(1)).min(max);
                     }
                     KeyEvent::Left if qi > 0 => break StepNav::Back,
-                    KeyEvent::Char(b' ') if q.allow_multiple => {
+                    KeyEvent::Char(b' ') => {
                         if view.sel < q.options.len() {
+                            view.allow_multiple = true;
                             view.checked[view.sel] = !view.checked[view.sel];
                         } else {
                             view.typing_custom = true;
@@ -4672,9 +5018,14 @@ impl<'a> harness::Ui for TermUi<'a> {
                     KeyEvent::Char(b) if (b'1'..=b'9').contains(&b) => {
                         let idx = (b - b'1') as usize;
                         if idx < q.options.len() {
-                            if q.allow_multiple {
+                            if view.allow_multiple {
                                 view.checked[idx] = !view.checked[idx];
                                 view.sel = idx;
+                                let layout = self.scr.ask_layout(&view);
+                                let (start, end) = layout.blocks[idx];
+                                if start < view.scroll || end > view.scroll + layout.body {
+                                    view.scroll = start;
+                                }
                             } else {
                                 break StepNav::Next(crate::ask::AskAnswer {
                                     id: q.id.clone(),
@@ -4688,7 +5039,7 @@ impl<'a> harness::Ui for TermUi<'a> {
                     KeyEvent::Char(0x0d) | KeyEvent::Char(0x0a) => {
                         if view.sel == other_idx {
                             view.typing_custom = true;
-                        } else if q.allow_multiple {
+                        } else if view.allow_multiple {
                             let mut selected: Vec<crate::ask::AskOption> = q
                                 .options
                                 .iter()
@@ -4734,6 +5085,7 @@ impl<'a> harness::Ui for TermUi<'a> {
         }
 
         self.scr.ask = None;
+        self.scr.ime.resume(comp);
         self.scr.draw();
         poll_mode(true);
         if cancelled {
@@ -4767,6 +5119,10 @@ impl<'a> harness::Ui for TermUi<'a> {
             let ev = match self.scr.read_key_event_now() {
                 Some(ev) => ev,
                 None => break,
+            };
+            let Some(ev) = self.scr.ime_key(ev) else {
+                changed = true;
+                continue;
             };
             match ev {
                 KeyEvent::Char(0x03) | KeyEvent::Char(0x04) => {
@@ -4988,7 +5344,7 @@ impl<'a> harness::Ui for TermUi<'a> {
                     crate::perms::cycle();
                     changed = true;
                 }
-                KeyEvent::Char(_) => {}
+                KeyEvent::Char(_) | KeyEvent::PasteStart | KeyEvent::PasteEnd => {}
             }
         }
         if changed {
@@ -5021,6 +5377,10 @@ impl<'a> TermUi<'a> {
     fn submit_busy_line(&mut self, line: &str) {
         let line = line.trim().to_string();
         if line.is_empty() {
+            return;
+        }
+        if cmd::command_name(&line) == Some("ime") {
+            self.scr.ime_command();
             return;
         }
         if line.starts_with('/') {
@@ -6195,38 +6555,28 @@ fn onboarding(scr: &mut Scr, config_rc: &ConfigRc) {
 // --------------------------------------------------------------- sessions
 
 
-fn update_channel(cfg: &config::Config) -> crate::update::Channel {
-    crate::update::Channel::parse(&cfg.update_channel).unwrap_or(crate::update::Channel::Nightly)
-}
-
 /// One-time version banner displayed on startup until the first user action.
 fn startup_version_notice(cfg: &config::Config) -> String {
     let sha = crate::update::current_sha256()
         .map(|s| crate::update::short_sha(&s).to_string())
         .unwrap_or_else(|| "dev".into());
-    let channel = update_channel(cfg).as_str();
+    let channel = cfg.update_channel.as_str();
     i18n::tf(
         "ui_startup_version",
         &[env!("CARGO_PKG_VERSION"), &sha, channel],
     )
 }
 
-/// `/update [nightly|stable]`: switch the channel (saved), check now and queue
-/// the yes/no offer; the download/install happens only after confirmation.
+/// `/update [auto|manual]`: set the automatic check (saved), check now and
+/// queue the yes/no offer; installing happens only after confirmation.
 fn run_update_command(scr: &mut Scr, config_rc: &ConfigRc, arg: &str) {
-    if !arg.is_empty() {
-        let Some(channel) = crate::update::Channel::parse(arg) else {
-            return;
-        };
+    if arg == "auto" || arg == "manual" {
         {
             let mut c = config_rc.borrow_mut();
-            c.update_channel = channel.as_str().to_string();
+            c.update_channel = arg.to_string();
             let _ = c.save();
         }
-        scr.push(
-            &i18n::tf("ui_update_channel_set", &[channel.as_str()]),
-            K_DIM,
-        );
+        scr.push(&i18n::tf("ui_update_channel_set", &[arg]), K_DIM);
     }
     if !crate::update::enabled() {
         scr.push(i18n::t("ui_update_dev_build"), K_ERR);
@@ -6238,33 +6588,23 @@ fn run_update_command(scr: &mut Scr, config_rc: &ConfigRc, arg: &str) {
         scr.draw();
         return;
     }
-    let channel = update_channel(&config_rc.borrow());
     scr.busy = true;
     scr.live = Some((1, i18n::t("ui_update_checking").to_string()));
     scr.draw();
-    let result = crate::update::check(channel);
+    let report = crate::update::check();
     scr.busy = false;
     scr.live = None;
-    match result {
-        Ok(Some(info)) => {
-            // The idle loop asks yes/no on its next iteration.
-            scr.update_offer = Some(info);
-        }
-        Ok(None) => {
-            let label = match crate::update::current_sha256() {
-                Some(sha) => format!(
-                    "{} ({})",
-                    env!("CARGO_PKG_VERSION"),
-                    crate::update::short_sha(&sha)
-                ),
-                None => env!("CARGO_PKG_VERSION").to_string(),
-            };
-            scr.push(
-                &i18n::tf("ui_update_up_to_date", &[&label, channel.as_str()]),
-                K_NORM,
-            );
-        }
-        Err(e) => scr.push(&i18n::tf("ui_update_failed", &[&e]), K_ERR),
+    for e in &report.errors {
+        scr.push(&i18n::tf("ui_update_source_failed", &[e]), K_ERR);
+    }
+    if let Some(info) = report.update {
+        // The idle loop asks yes/no on its next iteration.
+        scr.update_offer = Some(info);
+    } else if report.answered > 0 {
+        scr.push(&i18n::tf("ui_update_up_to_date", &[env!("CARGO_PKG_VERSION")]), K_NORM);
+    }
+    if config_rc.borrow().update_disabled() {
+        scr.push(i18n::t("ui_update_auto_off"), K_DIM);
     }
     scr.draw();
 }
@@ -6492,10 +6832,11 @@ fn resume_menu(scr: &mut Scr) -> Option<std::path::PathBuf> {
                 },
             })
             .collect();
-        let title = if query.is_empty() {
+        let typed = format!("{query}{}", scr.ime.preview());
+        let title = if typed.is_empty() {
             i18n::t("resume_title").to_string()
         } else {
-            format!("{}  \u{b7}  {}", i18n::t("resume_title"), query)
+            format!("{}  \u{b7}  {typed}", i18n::t("resume_title"))
         };
         let hint = if items.is_empty() {
             i18n::t("resume_no_match").to_string()
@@ -6513,6 +6854,10 @@ fn resume_menu(scr: &mut Scr) -> Option<std::path::PathBuf> {
         let k = match scr.read_key_timeout() {
             Some(k) => k,
             None => continue,
+        };
+        let Some(k) = scr.ime_search(k, &mut query) else {
+            preview = None;
+            continue;
         };
         if k == 0x1b {
             match scr.read_key_after_esc() {
@@ -7007,7 +7352,7 @@ fn tool_output_panel(scr: &mut Scr) {
             let path = crate::config::tmp_dir().join(format!(
                 "tool-{}-{}.txt",
                 crate::session::title().chars().take(20).collect::<String>().replace(' ', "-"),
-                e.name
+                e.name.replace(['/', ' '], "-")
             ));
             let saved = format!("CALL {}\n{}\n\nRESULT\n{}", e.name, e.args, e.content);
             match std::fs::write(&path, saved) {
@@ -7727,6 +8072,11 @@ fn apps_menu(scr: &mut Scr, config_rc: &ConfigRc) -> AppsAction {
         } else {
             None
         };
+        let title = if scr.ime.composing() {
+            format!("{title} \u{b7} {filter}{}", scr.ime.preview())
+        } else {
+            title
+        };
         scr.menu = Some(Menu {
             title,
             items: items.clone(),
@@ -7756,6 +8106,10 @@ fn apps_menu(scr: &mut Scr, config_rc: &ConfigRc) -> AppsAction {
             continue;
         }
         if searching {
+            let Some(k) = scr.ime_search(k, &mut filter) else {
+                sel = 0;
+                continue;
+            };
             match k {
                 0x1b => {
                     searching = false;
@@ -8018,6 +8372,11 @@ fn approval_view(req: &crate::sandbox::Approval) -> ChoiceView {
             full = detail.len() > 3;
             req.tool.clone()
         }
+    };
+    // Several sub-agents may be running: say which one asks.
+    let title = match &req.agent {
+        Some(a) => format!("\u{bb} {} \u{b7} {title}", fit_dots(a, 20)),
+        None => title,
     };
     let mut options = vec![i18n::t("perm_yes").to_string()];
     if req.edits {
@@ -8479,7 +8838,7 @@ fn main() {
         use std::io::Write as _;
         crate::stty_tty(&["sane", "min", "1", "time", "0"]);
         let mut o = std::io::stdout();
-        let _ = o.write_all(b"\x1b[0m\x1b[?25h\x1b[2J\x1b[H");
+        let _ = o.write_all(b"\x1b[?2004l\x1b[0m\x1b[?25h\x1b[2J\x1b[H");
         let _ = o.flush();
         eprintln!("dst: internal error: {info}");
     }));
@@ -8783,13 +9142,10 @@ start another one in a different terminal or tmux window"
     tools::set_cfg(cfg.clone());
     voice::set_cfg(cfg.clone());
     refresh_ctx_window(&mut scr, &cfg);
-    // Startup self-update check (release builds only): background thread, the
-    // TUI offers the result once it lands.
+    // Once-per-boot update check (release builds only): background thread, the
+    // TUI offers the result when idle.
     if config_rc.borrow().configured && !config_rc.borrow().update_disabled() {
-        crate::update::spawn_check(crate::update::Channel::parse(
-            &config_rc.borrow().update_channel,
-        )
-        .unwrap_or(crate::update::Channel::Nightly));
+        crate::update::spawn_check();
     }
     if !config_rc.borrow().configured {
         scr.push(i18n::t("unconfigured"), K_ERR);
@@ -8803,7 +9159,7 @@ start another one in a different terminal or tmux window"
         scr.on_tick = Some(Box::new(move |s: &mut Scr| {
             let c = sc.borrow().clone();
             jobs::poll(&c, &reg2.borrow(), &tdefs2.borrow(), &msgs2, s);
-            if let Some(Ok(Some(info))) = crate::update::take_check() {
+            if let Some(info) = crate::update::take_offer() {
                 s.update_offer = Some(info);
             }
             s.watch_buffer.extend(crate::bg::poll_watchers());
@@ -8869,7 +9225,7 @@ start another one in a different terminal or tmux window"
                     if std::mem::take(&mut turn_ran) {
                         crate::notify::need_user("turn_end");
                     }
-                    match scr.edit() {
+                    match scr.edit_chat() {
                         Some(l) => (l, None),
                         None => break,
                     }
@@ -8901,6 +9257,10 @@ start another one in a different terminal or tmux window"
                 }
                 Some("memory") => {
                     memory_menu(&mut scr);
+                    continue;
+                }
+                Some("ime") => {
+                    scr.ime_command();
                     continue;
                 }
                 Some("permissions") => {
@@ -9476,8 +9836,9 @@ start another one in a different terminal or tmux window"
     }
     crate::bg::shutdown();
     crate::mcp::shutdown();
+    scr.ime.save();
     raw_mode(false);
-    let _ = std::io::stdout().write_all(b"\x1b[0m\x1b[2J\x1b[H");
+    let _ = std::io::stdout().write_all(b"\x1b[?2004l\x1b[0m\x1b[2J\x1b[H");
     println!("bye");
 }
 

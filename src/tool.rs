@@ -21,6 +21,8 @@
 //! `tool/result`s of the batch, exactly as DSH orders it.
 
 use crate::json::J;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Bounded output: DSH's "prefer bounded outputs" convention.
 pub const MAX_OUT: usize = 6000;
@@ -179,6 +181,43 @@ pub fn access_conflicts(a: &Access, b: &Access) -> bool {
         | (Access::Read(k1), Access::Write(k2))
         | (Access::Write(k1), Access::Write(k2)) => keys_overlap(k1, k2),
     }
+}
+
+/// One-at-a-time pass for mutating calls, shared by sub-agents that run side
+/// by side. It is only ever tried, never waited on, so a caller that cannot
+/// get it keeps serving its host (and Esc).
+#[derive(Clone, Default)]
+pub struct Gate(Arc<AtomicBool>);
+
+/// Held by the thread that runs the tool body until that body really ends,
+/// even if the call was already reported as timed out or cancelled.
+struct Permit(Arc<AtomicBool>);
+
+impl Gate {
+    fn try_enter(&self) -> Option<Permit> {
+        self.0
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Permit(self.0.clone()))
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+thread_local! {
+    /// Stop flag of the tool call this thread is running (see `cancelled`).
+    static STOP: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// True once the call running on this thread was cancelled or timed out. A
+/// body that waits on something polls it, so its thread and child process end
+/// with the call instead of outliving the turn.
+pub fn cancelled() -> bool {
+    STOP.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(Ordering::Relaxed)))
 }
 
 /// Structured tool failure. Becomes an `isError` tool result; it is not a
@@ -388,6 +427,14 @@ pub trait ToolHost {
     }
     /// Periodic progress ping while a tool body is still running.
     fn tick(&mut self, _name: &str, _secs: f32) {}
+    /// Gate every mutating call must hold while it runs (parallel sub-agents).
+    fn gate(&self) -> Option<Gate> {
+        None
+    }
+    /// How many calls of the batch may run at once.
+    fn max_tools(&self) -> usize {
+        MAX_CONCURRENT_TOOLS
+    }
 }
 
 /// Host for callers with no UI (background jobs).
@@ -410,7 +457,7 @@ pub fn run_batch(reg: &[ToolDef], calls: &[Call], host: &mut dyn ToolHost) -> Ve
 
 /// Maximum tool calls executed simultaneously. Capped to stay responsive on
 /// the 4-core / 512 MB Cardputer Zero without spawning unbounded threads.
-const MAX_CONCURRENT_TOOLS: usize = 6;
+pub const MAX_CONCURRENT_TOOLS: usize = 6;
 
 fn settle_outcome(
     c: &Call,
@@ -536,6 +583,20 @@ pub fn run_batch_with(
             })
             .collect();
 
+        let gate = host.gate();
+        // Bash's own access treats `echo x > file` as a read; plan mode's
+        // stricter test does not.
+        let mutates: Vec<bool> = queue
+            .iter()
+            .zip(&accesses)
+            .map(|((_, def, args), access)| {
+                gate.is_some()
+                    && (matches!(access, Access::Write(_) | Access::Barrier)
+                        || (def.name == "bash" && !crate::perms::plan_allows(def.name, args)))
+            })
+            .collect();
+        let max_tools = host.max_tools().max(1);
+
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum State {
             Pending,
@@ -549,6 +610,7 @@ pub fn run_batch_with(
             budget: std::time::Duration,
             started: Option<std::time::Instant>,
             state: State,
+            stop: Arc<AtomicBool>,
         }
         let mut nodes: Vec<Node<'_>> = queue
             .into_iter()
@@ -559,6 +621,7 @@ pub fn run_batch_with(
                 budget: call_budget(def, timeout_cap_ms),
                 started: None,
                 state: State::Pending,
+                stop: Arc::default(),
             })
             .collect();
 
@@ -570,13 +633,23 @@ pub fn run_batch_with(
         while done_count < n {
             // Launch every ready node whose dependencies have all settled.
             for k in 0..n {
-                if active >= MAX_CONCURRENT_TOOLS {
+                if active >= max_tools {
                     break;
                 }
                 if nodes[k].state != State::Pending {
                     continue;
                 }
                 if deps[k].iter().all(|&d| nodes[d].state == State::Done) {
+                    let permit = match &gate {
+                        Some(g) if mutates[k] => match g.try_enter() {
+                            Some(p) => Some(p),
+                            // Another sub-agent is changing something: this
+                            // call stays pending and is retried next round.
+                            None => continue,
+                        },
+                        _ => None,
+                    };
+                    let stop = nodes[k].stop.clone();
                     let tx_c = tx.clone();
                     let exec = nodes[k].def.execute;
                     let dyn_fn = nodes[k].def.dynamic;
@@ -586,10 +659,12 @@ pub fn run_batch_with(
                     nodes[k].state = State::Running;
                     active += 1;
                     std::thread::spawn(move || {
+                        STOP.with(|s| *s.borrow_mut() = Some(stop));
                         let r = match dyn_fn {
                             Some(f) => f(tool_name, &args_c),
                             None => exec(&args_c),
                         };
+                        drop(permit);
                         let _ = tx_c.send((k, r));
                     });
                 }
@@ -660,6 +735,7 @@ pub fn run_batch_with(
                         for nd in &mut nodes {
                             if nd.state != State::Done {
                                 nd.state = State::Done;
+                                nd.stop.store(true, Ordering::Relaxed);
                                 let o = err_out(&calls[nd.call_idx], "cancelled by user");
                                 host.call(PipeEvent::Made(o.clone()));
                                 outs[nd.call_idx] = Some(o);
@@ -690,6 +766,7 @@ pub fn run_batch_with(
                             if let Some(started) = nd.started {
                                 if started.elapsed() >= nd.budget {
                                     nd.state = State::Done;
+                                    nd.stop.store(true, Ordering::Relaxed);
                                     active = active.saturating_sub(1);
                                     done_count += 1;
                                     let secs = nd.budget.as_secs_f64();
@@ -988,5 +1065,109 @@ mod tests {
         let p_a1 = order.iter().position(|x| x == "a1").unwrap();
         let p_a2 = order.iter().position(|x| x == "a2").unwrap();
         assert!(p_a1 < p_a2, "same-resource calls must stay ordered: {order:?}");
+    }
+
+    /// Host of one sub-agent: shares a gate, cancels after `cancel_ms`.
+    struct Gated {
+        gate: Gate,
+        cancel_ms: Option<u128>,
+        t0: std::time::Instant,
+    }
+    impl Gated {
+        fn new(gate: &Gate, cancel_ms: Option<u128>) -> Gated {
+            Gated { gate: gate.clone(), cancel_ms, t0: std::time::Instant::now() }
+        }
+    }
+    impl ToolHost for Gated {
+        fn call(&mut self, _ev: PipeEvent) {}
+        fn cancel(&mut self) -> bool {
+            self.cancel_ms.is_some_and(|ms| self.t0.elapsed().as_millis() >= ms)
+        }
+        fn gate(&self) -> Option<Gate> {
+            Some(self.gate.clone())
+        }
+    }
+    fn call_of(name: &str, raw: &str) -> Call {
+        Call { id: name.into(), name: name.into(), raw_args: raw.into() }
+    }
+
+    #[test]
+    fn gate_serializes_writes_across_agents_but_not_reads() {
+        use std::sync::atomic::AtomicUsize;
+        static WRITERS: AtomicUsize = AtomicUsize::new(0);
+        static PEAK_W: AtomicUsize = AtomicUsize::new(0);
+        static READERS: AtomicUsize = AtomicUsize::new(0);
+        static PEAK_R: AtomicUsize = AtomicUsize::new(0);
+        fn busy(n: &AtomicUsize, peak: &AtomicUsize) {
+            peak.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            n.fetch_sub(1, Ordering::SeqCst);
+        }
+        fn write(_a: &J) -> Result<J, Fail> {
+            busy(&WRITERS, &PEAK_W);
+            Ok(J::s("w"))
+        }
+        fn read(_a: &J) -> Result<J, Fail> {
+            busy(&READERS, &PEAK_R);
+            Ok(J::s("r"))
+        }
+        let mut r = def("r", 5_000, read);
+        r.concurrency_safe = true;
+        let reg = [def("w", 5_000, write), r];
+        let gate = Gate::default();
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    let calls = [call_of("r", "{}"), call_of("w", "{}")];
+                    let out = run_batch(&reg, &calls, &mut Gated::new(&gate, None));
+                    assert!(out.iter().all(|o| !o.is_error));
+                });
+            }
+        });
+        assert_eq!(PEAK_W.load(Ordering::SeqCst), 1, "writes overlapped");
+        assert!(PEAK_R.load(Ordering::SeqCst) > 1, "reads must stay parallel");
+    }
+
+    #[test]
+    fn redirected_bash_output_counts_as_a_write() {
+        let reg = crate::tools::registry(crate::config::Capabilities {
+            web_tools: false,
+            speech: false,
+            asr: false,
+        });
+        let gate = Gate::default();
+        let held = gate.try_enter().unwrap();
+        // Read-only bash runs although another agent is writing...
+        let ok = run_batch(&reg, &[call_of("bash", r#"{"command":"echo hi"}"#)], &mut Gated::new(&gate, Some(5_000)));
+        assert!(ok[0].content.contains("hi"), "{}", ok[0].content);
+        // ...a redirect waits for the gate, and the wait can be cancelled.
+        let f = std::env::temp_dir().join(format!("dst-gate-{}", std::process::id()));
+        let raw = format!(r#"{{"command":"echo hi > {}"}}"#, f.display());
+        let no = run_batch(&reg, &[call_of("bash", &raw)], &mut Gated::new(&gate, Some(200)));
+        assert!(no[0].content.contains("cancelled"), "{}", no[0].content);
+        assert!(!f.exists());
+        drop(held);
+        let yes = run_batch(&reg, &[call_of("bash", &raw)], &mut Gated::new(&gate, None));
+        assert!(!yes[0].is_error && f.exists());
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn cancel_kills_the_command_and_frees_the_gate() {
+        let reg = crate::tools::registry(crate::config::Capabilities {
+            web_tools: false,
+            speech: false,
+            asr: false,
+        });
+        let f = std::env::temp_dir().join(format!("dst-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let gate = Gate::default();
+        // The background child keeps the pipes open after `sh` exits.
+        let raw = format!(r#"{{"command":"(sleep 1; touch {}) & wait"}}"#, f.display());
+        let out = run_batch(&reg, &[call_of("bash", &raw)], &mut Gated::new(&gate, Some(200)));
+        assert!(out[0].content.contains("cancelled"));
+        std::thread::sleep(std::time::Duration::from_millis(1_800));
+        assert!(!f.exists(), "the command survived the cancel");
+        assert!(gate.try_enter().is_some(), "the gate is still held");
     }
 }

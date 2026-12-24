@@ -86,7 +86,10 @@ impl Settings {
 }
 
 /// What the approval prompt shows.
+#[derive(Clone)]
 pub struct Approval {
+    /// The sub-agent that asks (None: the main agent).
+    pub agent: Option<String>,
     pub tool: String,
     pub args: String,
     pub reason: String,
@@ -113,6 +116,10 @@ pub enum Verdict {
 
 pub trait Confirmer {
     fn confirm(&mut self, request: &Approval) -> Verdict;
+    /// The turn was interrupted: give up on a decision still in flight.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 impl<F: FnMut(&Approval) -> bool> Confirmer for F {
@@ -520,6 +527,7 @@ fn ask_user(
     let edit_in_ws = crate::perms::is_edit_tool(name)
         && workspace_path(&crate::tool::str_arg(args, "path").unwrap_or_default());
     let req = Approval {
+        agent: None,
         tool: name.to_string(),
         args: pretty,
         reason,
@@ -646,7 +654,7 @@ alternative works. If it is genuinely necessary, retry this exact call with \
 request_user_approval=true and approval_reason set to this block reason to ask the user."
                 ));
             }
-            match judge(api_cfg, settings, name, &pretty) {
+            match judge(api_cfg, settings, name, &pretty, &|| confirmer.cancelled()) {
                 JudgeVerdict::Safe => Ok(()),
                 JudgeVerdict::Unsafe(reason) => Err(format!(
                     "blocked by sandbox (permission judge: {reason}). \
@@ -669,7 +677,13 @@ and approval_reason explaining why to ask the user."
 }
 
 /// The short LLM decision used by auto mode. One line answer, tiny budget.
-fn judge(api_cfg: &Cfg, settings: &Settings, name: &str, args: &str) -> JudgeVerdict {
+fn judge(
+    api_cfg: &Cfg,
+    settings: &Settings,
+    name: &str,
+    args: &str,
+    stop: &dyn Fn() -> bool,
+) -> JudgeVerdict {
     let mut cfg = api_cfg.clone();
     if !settings.judge_model.is_empty() {
         cfg.model = settings.judge_model.clone();
@@ -691,7 +705,7 @@ Decide whether this tool call is safe to run without human confirmation."
         crate::harness::msg("user", &user),
     ]);
     let tools = J::Arr(Vec::new());
-    let out = match api::chat_stream(&cfg, &messages, &tools, |_| {}) {
+    let out = match api::chat_stream(&cfg, &messages, &tools, |_| {}, stop) {
         Ok(o) => o,
         Err(e) => return JudgeVerdict::Error(e),
     };

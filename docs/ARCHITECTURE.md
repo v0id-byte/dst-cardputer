@@ -175,6 +175,7 @@ its own conventions the way CLAUDE.md / AGENTS.md users expect.
 | transcript + title | `~/.dst/sessions/<timestamp>.json` | every turn |
 | turn checkpoints | `~/.dst/checkpoints/` | each completed turn |
 | input history | `~/.dst/history` (mode 600) | on submit, never `/key` |
+| pinyin input habits | `~/.dst/ime_user.tsv` (mode 600) | on submit, every 20 picks and on exit |
 | usage totals | `~/.dst/usage.json` | after each response |
 | memory fragments | `~/.dst` (via `memory_*` tools) | the model |
 
@@ -213,20 +214,21 @@ main conversation:
 
 ## Self-update
 
-`update.channel` selects the release feed: `nightly` (the rolling prerelease
-replaced on every commit to `main`; "newer" means the published binary's
-SHA-256 differs from the running one) or `stable` (newest `vX.Y.Z` release;
-versions compared numerically). No HTTP crates: metadata and the binary come
-from `curl`, hashing from `sha256sum`/`shasum` (`src/update.rs`). On startup a
-background thread checks the feed (release builds only; `DST_NO_UPDATE_CHECK=1`
-disables it) and the TUI offers the result as a yes/no menu. `/update
-[nightly|stable]` checks on demand and saves a channel switch. Installation
-downloads to `.dst.update.<pid>` next to the running binary, verifies the
-published SHA-256, renames it over the binary atomically (a running Linux
-executable can be replaced this way) and re-execs dst with the same argv.
-Failures (offline feed, checksum mismatch, no write permission in
-`/usr/local/bin`) surface as a normal error line and leave the old binary
-untouched.
+`src/update.rs` asks two sources and offers the higher semantic version, only
+if it is above the running one: the fork's `releases/latest` (tag plus
+`SHA256SUMS`) and, on aarch64, the store's apt `Packages` index (China mirror,
+then GitHub Pages). One failing source does not hide the other.
+
+The automatic check runs on a background thread once per device boot (boot id
+in `~/.dst/update-boot`; a day number where there is none). The marker is
+written when nothing is newer or the offer has been shown, so an offline start
+does not use it up; it retries on the next start or terminal re-attach. The
+offer appears only while idle with an empty prompt.
+
+A .deb install (`/usr/lib/dst-cardputer/dst`) is updated with `sudo -n apt-get
+install` of the verified .deb; without root dst points at the AppStore. Other
+installs have the binary replaced atomically (via `sudo -n` if its directory is
+not writable). dst then re-execs itself.
 
 ## Multiple instances
 

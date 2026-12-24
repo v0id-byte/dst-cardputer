@@ -1,0 +1,27 @@
+#!/bin/sh
+# aarch64 linker for cross builds: zig supplies the glibc crt files and stubs.
+#
+# rustc passes -Wl,--fix-cortex-a53-843419 (the CM0's Cortex-A53 has that
+# erratum). The `zig cc` driver rejects the flag but `zig ld.lld` implements
+# it, so link once with `zig cc -v` to get the exact lld command, then run that
+# command again with the fix on.
+set -eu
+zig=${DST_ZIG:-zig}
+fix=
+for a; do
+    shift
+    case $a in
+        -Wl,--fix-cortex-a53-843419) fix=1 ;;
+        *) set -- "$@" "$a" ;;
+    esac
+done
+[ -n "$fix" ] || exec "$zig" cc -target aarch64-linux-gnu "$@"
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+"$zig" cc -target aarch64-linux-gnu -v "$@" 2>"$log" || { cat "$log" >&2; exit 1; }
+cmd=$(grep '^ld\.lld ' "$log" | tail -1)
+[ -n "$cmd" ] || { echo "zig-cc: no ld.lld command in 'zig cc -v' output" >&2; exit 1; }
+set -f
+# Paths in the link line carry no spaces (cargo target dir and zig cache).
+"$zig" ld.lld ${cmd#ld.lld } --fix-cortex-a53-843419

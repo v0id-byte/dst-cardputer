@@ -76,7 +76,13 @@ pub fn parse_request(args: &J) -> Result<AskRequest, String> {
             .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("question '{id}' missing non-empty 'prompt'"))?;
-        let allow_multiple = matches!(q.get("allow_multiple"), Some(J::Bool(true)));
+        // Models also send "true" as a string, or another tool's spelling.
+        let allow_multiple = ["allow_multiple", "multiSelect", "multi_select"]
+            .iter()
+            .any(|k| match q.get(k) {
+                Some(J::Bool(b)) => *b,
+                other => other.and_then(|v| v.as_str()) == Some("true"),
+            });
         let opt_arr = q
             .get("options")
             .and_then(|v| v.as_arr())
@@ -301,7 +307,7 @@ fn ask_present(args: &J) -> String {
     format!("ask_user ({count} questions)")
 }
 
-const ASK_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["questions"],"properties":{"title":{"type":"string","description":"Optional short header for the form (max 40 chars)."},"questions":{"type":"array","minItems":1,"maxItems":6,"description":"Questions to present to the user, one screen per question.","items":{"type":"object","additionalProperties":false,"required":["id","prompt","options"],"properties":{"id":{"type":"string","description":"Unique identifier for this question."},"prompt":{"type":"string","description":"Short question text shown above the options (fits 1-2 lines on the 53-col panel)."},"allow_multiple":{"type":"boolean","default":false,"description":"If true, user can toggle multiple options with Space and confirm with Enter."},"options":{"type":"array","minItems":2,"maxItems":8,"description":"Selectable choices. Put a recommended choice first with '(Recommended)'. An 'Other...' custom text option is always added automatically.","items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{"id":{"type":"string","description":"Option identifier returned in answers."},"label":{"type":"string","description":"Concise option label shown on one row."}}}}}}}}}"#;
+const ASK_SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["questions"],"properties":{"title":{"type":"string","description":"Optional short header for the form (max 40 chars)."},"questions":{"type":"array","minItems":1,"maxItems":6,"description":"Questions to present to the user, one screen per question.","items":{"type":"object","additionalProperties":false,"required":["id","prompt","options"],"properties":{"id":{"type":"string","description":"Unique identifier for this question."},"prompt":{"type":"string","description":"Short question text shown above the options (aim for 1-2 lines on the 53-col panel)."},"allow_multiple":{"type":"boolean","default":false,"description":"Set true whenever the choices are not mutually exclusive (which features, which files, which fixes). The user toggles with Space and confirms with Enter."},"options":{"type":"array","minItems":2,"maxItems":8,"description":"Selectable choices. Put a recommended choice first with '(Recommended)'. An 'Other...' custom text option is always added automatically.","items":{"type":"object","additionalProperties":false,"required":["id","label"],"properties":{"id":{"type":"string","description":"Option identifier returned in answers."},"label":{"type":"string","description":"Concise option label; keep it to one row (53 cells) when you can."}}}}}}}}}"#;
 
 pub fn tool_defs() -> Vec<ToolDef> {
     vec![ToolDef {
@@ -359,6 +365,22 @@ mod tests {
         assert!(!req.questions[0].allow_multiple);
         assert!(req.questions[1].allow_multiple);
         assert_eq!(req.questions[1].options[0].label, "Tests");
+    }
+
+    #[test]
+    fn multi_select_accepts_string_and_alias_spellings() {
+        for (flag, want) in [
+            (r#""allow_multiple":"true""#, true),
+            (r#""multiSelect":true"#, true),
+            (r#""multi_select":true"#, true),
+            (r#""allow_multiple":false"#, false),
+        ] {
+            let raw = format!(
+                r#"{{"questions":[{{"id":"q","prompt":"?",{flag},"options":["a","b"]}}]}}"#
+            );
+            let req = parse_request(&crate::json::parse(&raw).unwrap()).unwrap();
+            assert_eq!(req.questions[0].allow_multiple, want, "{flag}");
+        }
     }
 
     #[test]

@@ -232,9 +232,7 @@ jobs:
         run: |
           set -euo pipefail
           rustc --version
-          wrapper="$RUNNER_TEMP/zig-cc"
-          printf '#!/bin/sh\nexec zig cc -target aarch64-linux-gnu "$@"\n' > "$wrapper"
-          chmod +x "$wrapper"
+          wrapper="$PWD/tools/deploy/zig-cc"
           if CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="$wrapper" \
               cargo build --release --locked --target "${{ matrix.target }}"; then
             exit 0
@@ -376,11 +374,9 @@ jobs:
             exit 1
           fi
 
-      - name: Checksums
-        run: |
-          cd dist
-          sha256sum dst-linux-x86_64 dst-linux-aarch64 > SHA256SUMS
-          cat SHA256SUMS
+      # Asset layout the self-updater expects (binaries, .deb, SHA256SUMS).
+      - name: Package and checksum
+        run: sh tools/cardputer/make-release.sh dist/dst-linux-aarch64 dist/dst-linux-x86_64 dist
 
       - name: Verify the host binary
         run: |
@@ -396,4 +392,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "dst ${GITHUB_REF_NAME}" \
             --generate-notes \
-            dist/dst-linux-x86_64 dist/dst-linux-aarch64 dist/SHA256SUMS
+            dist/dst-* dist/SHA256SUMS

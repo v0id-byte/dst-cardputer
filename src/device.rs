@@ -848,7 +848,7 @@ fn run_limited(cmd: &mut Command, limit: Duration) -> Result<(bool, String), Str
             Ok(None) => {}
             Err(e) => return Err(e.to_string()),
         }
-        if t0.elapsed() >= limit {
+        if t0.elapsed() >= limit || crate::tool::cancelled() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("timed out after {} s", limit.as_secs()));
@@ -1262,7 +1262,7 @@ fn ir_receive(a: &J) -> Result<J, Fail> {
             Ok(None) => {}
             Err(_) => break,
         }
-        if t0.elapsed() >= Duration::from_secs(secs) {
+        if t0.elapsed() >= Duration::from_secs(secs) || crate::tool::cancelled() {
             let _ = child.kill();
             let _ = child.wait();
             break;

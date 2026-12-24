@@ -155,7 +155,7 @@ python3 screen_sim.py --help
 | --- | --- |
 | `--send TEXT` | write TEXT bytes (UTF-8) to dst |
 | `--send-line TEXT` | write TEXT then Enter |
-| `--key NAME` | `Enter Return Esc Escape Tab Space Backspace Delete Up Down Left Right Home End PgUp PgDn ShiftEnter AltEnter CtrlA CtrlC CtrlD CtrlL CtrlU CtrlW` |
+| `--key NAME` | `Enter Return Esc Escape Tab Space Backspace Delete Up Down Left Right Home End PgUp PgDn ShiftEnter AltEnter CtrlA CtrlC CtrlD CtrlL CtrlSpace CtrlG CtrlU CtrlW` |
 | `--wait-ms N` | sleep N ms while draining output |
 | `--wait-stable STABLE_MS[:TIMEOUT_MS]` | wait until the rendered screen is unchanged for STABLE_MS (the reliable "turn finished" detector) |
 | `--wait-for TEXT[:TIMEOUT_MS]` | wait until TEXT appears on screen |
@@ -321,7 +321,10 @@ prints `MOCK_API_PORT=<n>` / `MOCK_API_URL=…` lines (used by `run_demo.py`).
 
 Per-request responses are consumed in order: request N uses entry N. When the
 script is exhausted the server answers with a canned text reply (or the
-auto-tool flow). Each entry is a shorthand:
+auto-tool flow). For concurrent requests (parallel `task` sub-agents), give an
+entry `"match": "BRIEF-A"`: it then only answers a request whose first user
+message contains that text, in list order, and entries without `match` answer
+the other requests. Each entry is a shorthand:
 
 ```json
 {
@@ -552,8 +555,10 @@ request log:
 | `onboarding` | first-run flow | an unconfigured start shows a menu (official vs custom endpoint), arrows move, no "type 1 or 2" prompt, Esc cancels |
 | `rewind_prompt` | `/rewind` to an earlier message | the picker lists previous user inputs, restoring cuts the transcript back to before the chosen message, that message is pre-filled in the prompt, and pressing Enter re-sends it (the abandoned future is gone from the next request) |
 | `btw_side_question` | read-only side-question subagent | `/btw` runs its own request with the conversation context and only read-only tools (no write tools in the schema), shows the answer in an artifact panel, and leaves the main request history and session untouched |
+| `subagent_parallel` | up to 3 `task` sub-agents at once | three requests overlap and the fourth queues, reports return in model order, mutating commands of two sub-agents do not interleave, approval prompts open one at a time and name the asker, Esc cancels all and every call keeps a result |
 | `busy_commands` | the three input classes during a turn | `/usage` runs immediately, `/model` is refused, `/btw` runs as a separate read-only request with its answer in a panel, plain chat queues, and no command ever enters the model context |
 | `state_report_steps` | one report per working step | each tool step starts with `state_report`, the pinned row survives tool cards/text and is replaced by the next report, then joins the transcript when the turn ends |
+| `ime` | built-in pinyin input | Ctrl+G and `/ime` switch it; full and abbreviated pinyin, a whole sentence, paging, full-width punctuation, pasted text left alone; typing during a turn, in the approval feedback, in "Other..." and in the `/resume` search; Esc drops only the composition; a picked word ranks first after a restart |
 | `usage_ring_reset` | fresh-start context ring | a `usage.json` carrying a large previous-run context starts at `○ 0%`, not the old value |
 | `voice_dictation` | push-to-talk as voice input | text typed in the prompt first: holding Tab inserts the mocked ASR text at the cursor, does not submit on release, and Enter sends the combined prompt (mode=dictation in voice.log) |
 | `voice_talk_send` | hands-free voice send | empty prompt: holding Tab and releasing sends the mocked ASR text immediately (mode=send in voice.log), no Enter needed |

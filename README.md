@@ -38,7 +38,7 @@ zero-dependency Rust binary, on a 320×170 handheld.**
 > upstream it adds background mode from the launcher, Claude-Code-style
 > permissions/plan mode, `task` sub-agents, latched push-to-talk, device
 > hardware tools and a number of fixes. Updates ship through the AppStore
-> (`update.channel` defaults to `manual`). GPL-3.0, like upstream.
+> and this fork's GitHub releases. GPL-3.0, like upstream.
 
 
 ---
@@ -205,8 +205,10 @@ files, broad searches, a test run with long output or multi-step research, the
 model can call `task` with a short `description` and a self-contained `prompt`.
 A sub-agent then runs **in-process** in a fresh context (its own short system
 prompt plus the brief: it never sees the conversation and cannot ask you
-anything), for at most 30 model rounds, one at a time. Only its final report
-(capped at 8 KB) comes back as the tool result; its tool calls and their output
+anything), for at most 30 model rounds. When work splits cleanly the model can
+issue several `task` calls in one step: up to 3 run in parallel, the rest queue,
+and the reports return together. Only a sub-agent's final report (capped at
+8 KB) comes back as the tool result; its tool calls and their output
 never enter the main history, so the context stays small and compaction comes
 later. Its tokens are booked as side usage and do not move the context ring.
 
@@ -216,12 +218,17 @@ later. Its tokens are booked as side usage and do not move the context ring.
   `memory_write`, `rename`, `state_report`, `artifact`, `speak`, `app_run` and
   creator-mode saves. Plan mode always runs `explore`.
 - Every sub-agent tool call goes through the same permission gate, in the
-  current permission mode, as the main agent's: approval prompts open as usual
-  and a deny rule for `task` blocks it outright.
-- On screen: `⎇ task: <description>`, then a live `⎇ <description> · <n> tools
-  · <s>s` row, then `⎇ <description> done (<n> tools, <s>s)`. The sub-agent's
-  individual calls are listed in CtrlO as `task/<tool>`. `Esc` cancels it and
-  the turn.
+  current permission mode, as the main agent's: approval prompts open one at a
+  time with the asking sub-agent in the title, and a deny rule for `task` blocks
+  it outright.
+- Parallel sub-agents share the working directory. Calls that change something
+  (edits, non-read-only shell, jobs, MCP) run one at a time across them;
+  read-only calls overlap. This orders the changes, it does not merge them: two
+  sub-agents rewriting the same file still end with the last write.
+- On screen: `» task: <description>`, then a live `» <description> · <n> tools
+  · <s>s` row per running sub-agent, then `» <description> done (<n> tools,
+  <s>s)`. Individual calls are listed in CtrlO as `task/<tool> · <description>`.
+  `Esc` cancels all of them and the turn.
 - `agent.subagents: false` in `~/.dst/config.yml` removes the tool.
 
 ### Vision input
@@ -352,13 +359,12 @@ refused.
   text stream in — only the next report replaces it — so the screen never shows
   a frozen or stale stage. It joins the transcript when the turn ends; reports
   over 50 display cells are rejected so the row can never wrap.
-- **Self-update** — on startup dst checks GitHub releases in the background
-  (channel `nightly` by default, `stable` for `vX.Y.Z` releases; configured as
-  `update.channel` in `~/.dst/config.yml`) and asks `[Y]es/[N]o` when a newer
-  build exists. `/update` checks and installs on demand; `/update
-  stable|nightly` switches the channel. The download is SHA-256 verified, the
-  binary is replaced atomically in place, and dst re-execs itself so the new
-  build is running immediately.
+- **Self-update** — the first time dst is opened after a device boot it checks
+  this fork's GitHub releases and the CardputerZero store (DSTZ) in the
+  background and asks before installing the newer version. `/update` checks on
+  demand; `/update auto|manual` turns the automatic check on or off. The .deb
+  install is updated through `apt-get` (needs `sudo -n`, otherwise update in the
+  AppStore); downloads are SHA-256 verified.
 - **Multiple instances** — one dst per terminal, but several may run side by
   side (the panel tty, an SSH shell, a tmux window each own their own pty). A
   second instance on the *same* terminal is refused, since two readers of one
@@ -457,26 +463,12 @@ default answer language (a user request for another language wins).
 
 ## Downloads
 
-Prebuilt binaries are published by CI on every commit to `main`:
-
-- **Nightly (rolling)**: [`releases/tag/nightly`](https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer/releases/tag/nightly) —
-  one prerelease whose assets are **overwritten on every commit**; it always
-  carries the latest `main` build plus `SHA256SUMS`.
-- **Versioned releases**: [`releases`](https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer/releases) —
-  built only when a version tag (`vX.Y.Z`, matching `Cargo.toml`) is pushed.
-
-| asset | target |
-| --- | --- |
-| `dst-linux-aarch64` | Cardputer Zero (Raspberry Pi CM0, Debian 13 aarch64) |
-| `dst-linux-x86_64` | Linux x86_64 desktop / server |
-
-The binaries are stripped, LTO'd and built on Ubuntu 24.04 (recent glibc; the
-device image is Debian 13). Run `dst --version` to identify a build:
-
-```sh
-curl -L -o dst https://github.com/MarsTechHAN/deepseek-harness-tui-cardputer/releases/download/nightly/dst-linux-aarch64
-chmod +x dst && ./dst --version
-```
+On the device, install **DSTZ** (`dst-cardputer`) from the CardputerZero
+AppStore. Versioned builds are also published on
+[this fork's releases page](https://github.com/v0id-byte/dst-cardputer/releases):
+tag `vX.Y.Z` with `dst-cardputer_X.Y.Z_arm64.deb`, `dst-linux-aarch64`,
+`dst-linux-x86_64` and `SHA256SUMS` (built by `tools/cardputer/make-release.sh`).
+Run `dst --version` to identify a build.
 
 For deploying to the device (cross-compile + SSH push instead of downloading),
 see [Deploying to the device](#deploying-to-the-device).
@@ -577,10 +569,11 @@ Commands run locally and are never sent to the model.
 | `/rewind` | pick one of your earlier messages: the transcript rewinds to before it and the message is put back in the prompt |
 | `/btw <question>` | ask a one-off, read-only subagent a side question; its answer opens as a panel and the conversation is untouched |
 | `/rename <title>` | name the current session |
+| `/ime` | Chinese pinyin input on/off (same as `Ctrl+G`) |
 | `/permissions` | permission mode and allow/ask/deny rules; save or remove rules in `~/.dst/settings.json` |
 | `/init` | have the model inspect the workspace and write or refresh `AGENTS.md` |
 | `/memory` | list the `AGENTS.md` memory files and view one |
-| `/update [nightly\|stable]` | check the update channel, switch it, and install a newer build (asks first) |
+| `/update [auto\|manual]` | check GitHub and the store, install a newer version (asks first); turn the automatic check on/off |
 | `/clear` | start a new conversation: reset the history, context ring and session, restart the splash |
 | `/new` | same as `/clear` (an explicit "new conversation") |
 | `/quit` | exit |
@@ -608,6 +601,25 @@ sticky `fn` modifier and press `fn`+`F`/`X`/`Z`/`C` for up/down/left/right, and
 | `CtrlO` | recent tool output (Enter opens call + result, `s` saves) |
 | `CtrlQ` | edit the queued message |
 | `CtrlA`/`CtrlE`, `CtrlW` | cursor to start/end, delete a word |
+| `Ctrl+G` (or `Ctrl+Space`) | Chinese pinyin input on/off; the prompt shows `中` instead of `>` |
+
+### Chinese input
+
+Type full pinyin, initials or a mix (`nihao`, `nh`, `nih` → 你好), or a whole
+sentence. It works in the main prompt (also during a turn), in "Other..." and
+feedback fields, and in the `/resume` and `/apps` searches. Slash commands,
+`!cmd`, `@path` and key/URL prompts stay plain.
+
+| key while composing | action |
+| --- | --- |
+| `Space`, `1`-`9` | pick the highlighted / numbered candidate; a short one leaves the rest open |
+| `-`/`=`, `Up`/`Down`, `PgUp`/`PgDn` | previous / next page; `Left`/`Right` move the highlight |
+| `Enter` | keep the letters as typed |
+| `Backspace`, `Esc` | delete a letter / drop the composition only |
+| `'` | force a syllable break (`xi'an`) |
+
+Words you pick move to the front, and phrases you put together are remembered,
+in `~/.dst/ime_user.tsv` (mode 600, at most 2000 words; delete it to start over).
 
 ---
 
@@ -676,6 +688,7 @@ values interactively; `/config path` prints the file location.
 | `src/apps.rs` | runnable skill packages: `meta.json` loader, `/apps` launcher data, screen takeover |
 | `src/hwinfo.rs` | the shipped `hardware-info` skill: bounded read-only hardware scan, scan-section renderer, seed install |
 | `src/mcp.rs` | MCP stdio client |
+| `src/ime.rs` | pinyin input method; dictionary built by `tools/ime/gen.rs` |
 | `src/voice.rs` | TTS/ASR, resampling, WAV framing, recorder |
 | `src/vision.rs` | local image attachments: format sniffing, base64 `data:` URLs, labels/placeholders |
 | `src/config.rs` | `~/.dst` home and the DSH-dialect YAML config |
@@ -827,6 +840,10 @@ credentials in the tree, and every UI string in the i18n catalogue.
 
 - The DeepSeek Harness (DSH) for the agent-loop, compaction, goal and
   instructions architecture this port follows.
+- [jieba](https://github.com/fxsjy/jieba),
+  [pinyin-data](https://github.com/mozillazg/pinyin-data) and
+  [phrase-pinyin-data](https://github.com/mozillazg/phrase-pinyin-data) (MIT) for
+  the pinyin dictionary; notices in `assets/ime/LICENSES.txt`.
 - The public-domain X11 6×13 bitmap font, vendored for pixel-accurate
   screenshots.
 - The original dsh-TUI pixel whale, reused frame-for-frame in the splash.

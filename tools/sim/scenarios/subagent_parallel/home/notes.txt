@@ -1,0 +1,2 @@
+the magic number is 42
+SECRET-INTERMEDIATE-LINE

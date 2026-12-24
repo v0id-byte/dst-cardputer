@@ -1,0 +1,52 @@
+# Quality check of the dictionary (`cargo test whole_sentences -- --nocapture`):
+# typed letters, then the sentence that should be the first candidate.
+bangwoxiufuzhegewenti 帮我修复这个问题
+yunxingyixiaceshi 运行一下测试
+barizhifageiwo 把日志发给我
+bangwokanyixiazhegebaocuo 帮我看一下这个报错
+zhegehanshuyouwenti 这个函数有问题
+weishenmebianyishibai 为什么编译失败
+bazhegewenjianshandiao 把这个文件删掉
+chongxinqidongfuwuqi 重新启动服务器
+tijiaodaimabingtuisong 提交代码并推送
+geiwoxieyigejiaoben 给我写一个脚本
+jianchayixianeicunzhanyong 检查一下内存占用
+zhegegongnengzenmeshixian 这个功能怎么实现
+jixuzuoxiayibu 继续做下一步
+xianbuyaoxiugaidaima 先不要修改代码
+jieshiyixiazheduandaima 解释一下这段代码
+womenjintianqunalichifan 我们今天去哪里吃饭
+nizuotianshuodehuashishenmeyisi 你昨天说的话是什么意思
+pingmuxianshibuquan 屏幕显示不全
+tianjiayigexindeceshiyongli 添加一个新的测试用例
+youhuayixiaqidongsudu 优化一下启动速度
+wangluolianjiechaoshile 网络连接超时了
+bajieguobaocundaowenjianli 把结果保存到文件里
+nihaoqingwenyoushenmekeyibangni 你好请问有什么可以帮你
+zhongwenshurufazenmeyong 中文输入法怎么用
+haodexiexieni 好的谢谢你
+bzdwsm 不知道为什么
+wojuedezheyangbutaihao 我觉得这样不太好
+chuangjianyigexinfenzhi 创建一个新分支
+shujukulianjiebushang 数据库连接不上
+
+# Written after the word list was finished; nothing was tuned for these.
+bangwochaxunyixiamingtiandetianqi 帮我查询一下明天的天气
+zhelideluojibuduiqingzhongxinxie 这里的逻辑不对请重新写
+nengbunengjiandanshuomingyixiayuanyin 能不能简单说明一下原因
+dianchihainengyongduojiu 电池还能用多久
+qingyongzhongwenhuida 请用中文回答
+xiangmudemuluzainali 项目的目录在哪里
+gangcaidecuowuyijingjiejuele 刚才的错误已经解决了
+baliebiaoanshijianpaixu 把列表按时间排序
+zidongbaocunyonghudeshezhi 自动保存用户的设置
+wangyejiazaitaimanle 网页加载太慢了
+jintianxiawusandiankaihui 今天下午三点开会
+xuyaoanzhuangnaxieyilai 需要安装哪些依赖
+buyaodongqitawenjian 不要动其他文件
+woxiangzuoyigexiaoyouxi 我想做一个小游戏
+bangwoshejiyigejiemian 帮我设计一个界面
+yinliangtaixiaotingbuqingchu 音量太小听不清楚
+zhegefanganbijiaohao 这个方案比较好
+qingxianxieceshizaixiedaima 请先写测试再写代码
+danpianjiweishenmebunenglianwang 单片机为什么不能联网

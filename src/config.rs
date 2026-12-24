@@ -370,6 +370,10 @@ pub fn skills_dir() -> PathBuf {
 pub fn history_path() -> PathBuf {
     home().join("history")
 }
+/// Words the pinyin input has learned (typed text: mode 600).
+pub fn ime_path() -> PathBuf {
+    home().join("ime_user.tsv")
+}
 
 pub fn mcp_path() -> PathBuf {
     home().join("mcp.json")
@@ -620,9 +624,8 @@ pub struct Config {
     pub creator: bool,
     /// True once a usable API key has been provided.
     pub configured: bool,
-    /// Self-update channel: `nightly` (rolling commit builds) or `stable`
-    /// (newest versioned release), or `manual`. Default `manual`: the AppStore
-    /// package updates this build; the upstream channels would replace it.
+    /// Self-update: `auto` (check once per boot and ask) or `manual` (only on
+    /// `/update`). The old `nightly`/`stable` values load as `auto`.
     pub update_channel: String,
 }
 
@@ -670,15 +673,13 @@ impl Default for Config {
             sandbox_judge_max_tokens: 48,
             creator: false,
             configured: false,
-            update_channel: "manual".into(),
+            update_channel: "auto".into(),
         }
     }
 }
 
 impl Config {
-    /// `update.channel: manual` turns off the startup self-update check (a
-    /// locally built fork would otherwise be offered the upstream release as
-    /// an "update"). `/update nightly|stable` still works on demand.
+    /// `update.check: manual` turns off the automatic update check.
     pub fn update_disabled(&self) -> bool {
         self.update_channel.eq_ignore_ascii_case("manual")
     }
@@ -787,18 +788,19 @@ impl Config {
                 self.creator = v.eq_ignore_ascii_case("creator");
             }
         }
-        if let Some(update) = doc.get("update") {
-            if let Some(v) = update.get("channel").and_then(|v| v.as_str()) {
-                if crate::update::Channel::parse(v).is_some() || v.trim().eq_ignore_ascii_case("manual") {
-                    self.update_channel = v.trim().to_ascii_lowercase();
-                }
-            }
-        }
-        // Tolerate the flat spelling too (hand-written configs).
-        if let Some(v) = doc.get("update_channel").and_then(|v| v.as_str()) {
-            if crate::update::Channel::parse(v).is_some() {
-                self.update_channel = v.trim().to_ascii_lowercase();
-            }
+        // Only `update.check` counts. 0.3.0 wrote `update.channel: manual` as
+        // its default into every saved config, so the old key is ignored:
+        // upgraders get the once-per-boot check.
+        match doc
+            .get("update")
+            .and_then(|u| u.get("check"))
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("manual") => self.update_channel = "manual".into(),
+            Some("auto") => self.update_channel = "auto".into(),
+            _ => {}
         }
         if let Some(voice) = doc.get("voice") {
             if let Some(v) = voice.get("tts_voice").and_then(|v| v.as_str()) {
@@ -926,17 +928,8 @@ impl Config {
         if !self.api_key.is_empty() {
             s.push_str(&format!("  key: {}\n", yaml_quote(&self.api_key.trim())));
         }
-        s.push_str("update:\n");
-        s.push_str(&format!(
-            "  channel: {}\n",
-            if self.update_disabled() {
-                "manual"
-            } else {
-                crate::update::Channel::parse(&self.update_channel)
-                    .unwrap_or(crate::update::Channel::Nightly)
-                    .as_str()
-            }
-        ));
+        let channel = if self.update_disabled() { "manual" } else { "auto" };
+        s.push_str(&format!("update:\n  check: {channel}\n"));
         s.push_str("voice:\n");
         s.push_str(&format!("  tts_voice: {}\n", yaml_quote(&self.tts_voice)));
         if !self.voice_base.is_empty() {
@@ -1155,13 +1148,15 @@ mod tests {
     #[test]
     fn update_channel_manual_persists_and_disables_check() {
         let mut c = Config::default();
-        assert!(c.update_disabled(), "the AppStore build defaults to manual");
-        c.update_channel = "nightly".into();
-        assert!(!c.update_disabled());
+        assert!(!c.update_disabled(), "the automatic check is on by default");
         c.update_channel = "manual".into();
         assert!(c.update_disabled());
         let doc = parse_yaml(&c.to_yaml());
-        assert_eq!(doc.get("update").unwrap().get("channel").unwrap().as_str(), Some("manual"));
+        assert_eq!(doc.get("update").unwrap().get("check").unwrap().as_str(), Some("manual"));
+        // What 0.3.0 saved by default does not turn the check off.
+        let mut old = Config::default();
+        old.apply(&parse_yaml("update:\n  channel: manual\n"));
+        assert!(!old.update_disabled());
     }
 
     #[test]
